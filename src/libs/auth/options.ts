@@ -25,7 +25,6 @@ export const options = {
       update: { before: async (patch) => ({ data: { ...patch, idToken: null } }) },
     },
   },
-  session: { cookieCache: { enabled: false } },
   rateLimit: { enabled: true, storage: 'database' },
   advanced: {
     cookiePrefix: 'ankk-auth',

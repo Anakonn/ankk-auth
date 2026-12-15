@@ -1,15 +1,17 @@
-// Both CORS and Better Auth must treat this setting as exact origins, never patterns.
+// CORS and Better Auth share the same exact origins. Reject the entire list on a bad entry.
 export function clientOrigins(value: string) {
-  return value
+  const origins = value
     .split(',')
     .map((entry) => entry.trim())
     .filter(Boolean)
-    .map((origin) => {
-      if (!URL.canParse(origin) || origin.includes('*')) throw new Error('Invalid CLIENT_ORIGINS')
-      const url = new URL(origin)
-      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-      if (url.origin !== origin || !(url.protocol === 'https:' || (url.protocol === 'http:' && loopback)))
-        throw new Error('Invalid CLIENT_ORIGINS')
-      return origin
-    })
+  for (const origin of origins) {
+    if (!URL.canParse(origin) || origin.includes('*')) return
+    const url = new URL(origin)
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    if (url.origin !== origin || !(url.protocol === 'https:' || (url.protocol === 'http:' && loopback)))
+      return
+  }
+  return origins
 }
+
+export const trustedOrigins = clientOrigins(process.env.CLIENT_ORIGINS ?? '')

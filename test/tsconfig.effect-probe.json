@@ -1,4 +1,0 @@
-{
-  "extends": "../tsconfig.effect.json",
-  "include": ["effect-contract.ts"]
-}

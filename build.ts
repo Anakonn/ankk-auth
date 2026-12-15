@@ -20,7 +20,6 @@ await build({
     'pg',
     'better-auth/*',
     '@better-auth/*',
-    'effect',
     'drizzle-orm',
     'drizzle-orm/*',
   ],

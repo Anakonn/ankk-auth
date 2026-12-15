@@ -17,7 +17,7 @@ test('browser origins allow exact HTTPS origins and HTTP loopback only', () => {
     'https://app.example.test/other',
     'http://app.example.test',
   ]) {
-    assert.throws(() => clientOrigins(origins[0] + ',' + bad), /Invalid CLIENT_ORIGINS/)
+    assert.equal(clientOrigins(origins[0] + ',' + bad), undefined)
   }
 })
 

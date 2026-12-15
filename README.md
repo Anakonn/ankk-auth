@@ -1,7 +1,7 @@
 # ANKK Auth
 
 ANKK 서비스의 로그인과 세션을 관리하는 Cloudflare Worker다.
-Better Auth가 Google 및 이메일·비밀번호 인증을 처리한다. Elysia 2는 HTTP 요청을 받고 Effect v4는 요청별 DB 연결 수명과 오류를 관리한다.
+Better Auth가 Google 및 이메일·비밀번호 인증을 처리한다. Elysia 2가 요청을 Better Auth에 전달하고 Worker는 요청마다 PostgreSQL 연결을 열고 닫는다.
 
 ## 환경
 
@@ -25,11 +25,11 @@ Better Auth가 Google 및 이메일·비밀번호 인증을 처리한다. Elysia
 | GET | `/v1/auth/get-session` | 세션 조회 및 유효 기간 갱신. 로그아웃 상태는 `null` |
 | POST | `/v1/auth/sign-out` | 현재 세션 폐기 |
 
-POST는 JSON을 사용한다. 브라우저의 Origin 검사를 유지한다. 로그인에는 HTTP 전용 쿠키를 사용하며 세션 캐시를 사용하지 않는다. 지원하지 않는 메서드는 405 응답과 함께 `Allow` 헤더로 허용 메서드를 안내한다. 이메일 가입 시 소유권 확인 메일은 발송하지 않는다. 앱은 인증된 이메일이 필요한 작업에서 `emailVerified`를 확인해야 한다. 이메일 주소가 같아도 Google 계정을 자동으로 연결하지 않는다.
+공식 클라이언트는 JSON을 사용한다. 이메일 가입과 로그인은 폼 인코딩도 허용하고 로그아웃은 본문 없이 요청할 수 있다. 브라우저의 Origin 검사를 유지한다. 로그인에는 HTTP 전용 쿠키를 사용하며 세션 캐시를 사용하지 않는다. 인증 경로와 메서드, 권한 검사는 Better Auth의 기본 라우터와 플러그인이 담당한다. 이메일 가입 시 소유권 확인 메일은 발송하지 않는다. 앱은 인증된 이메일이 필요한 작업에서 `emailVerified`를 확인해야 한다. 이메일 주소가 같아도 Google 계정을 자동으로 연결하지 않는다.
 
 Google ID 토큰은 로그인 검증에만 쓴다. 계정 생성·갱신 시 DB에 ID 토큰을 남기지 않고 액세스·갱신 토큰은 암호화한다. OAuth 오류를 앱으로 돌려보낼 수 없으면 `/v1/auth/error`에서 오류의 세부 정보를 노출하지 않고 안내한다.
 
-로그아웃은 쿠키 삭제 후 기존 자격 증명으로 세션이 남았는지 확인한다. 세션이 남았거나 확인할 수 없으면 `503 SESSION_REVOCATION_UNCONFIRMED`를 반환한다. 앱은 오류 응답의 쿠키 삭제 헤더도 전달하고, 서버 세션이 폐기됐다고 표시하지 않는다.
+로그아웃은 Better Auth의 기본 동작을 따른다. DB에서 세션 삭제에 실패해도 쿠키 삭제 헤더와 성공 응답이 반환될 수 있다. 이때 서버 세션은 남을 수 있으므로 성공 응답만으로 DB 삭제를 보장할 수 없다.
 
 ## OpenAPI 문서
 
@@ -60,7 +60,7 @@ if (!session) {
 }
 ```
 
-이메일 가입과 로그인은 `auth.signUp.email`과 `auth.signIn.email`, 로그아웃은 `auth.signOut()`을 사용한다. 공식 클라이언트가 제공하는 기능 중 이 서비스의 OpenAPI에 공개된 작업만 호출할 수 있다.
+이메일 가입과 로그인은 `auth.signUp.email`과 `auth.signIn.email`, 로그아웃은 `auth.signOut()`을 사용한다. 기본 경로를 별도 목록으로 제한하지 않는다. 계정 삭제, 이메일 변경, 비밀번호 재설정 메일처럼 별도 설정이 필요한 기능은 경로가 있더라도 사용할 수 없다.
 
 브라우저에서는 등록된 앱 출처와 쿠키 정책에 따라 인증 서버로 쿠키가 전송된다. 앱 주소는 `CLIENT_ORIGINS`에 등록한다. 인증 쿠키는 호스트 전용이다. 다른 호스트의 Worker는 브라우저의 인증 쿠키를 자동으로 받지 않는다. 서버에서 호출할 때는 요청마다 인증 컨텍스트를 분리하고 프레임워크용 Better Auth 쿠키 통합 기능을 사용한다.
 
@@ -116,7 +116,6 @@ Bun 1.4.5와 PostgreSQL 서버 도구가 필요하다. Wrangler, Node 테스트 
 bun install --frozen-lockfile
 bun run dev           # Infisical dev로 로컬 Worker 실행
 bun run test          # 타입, 프리뷰 번들, 명세
-bun run check:effect  # Effect 진단 및 진단기 검증
 bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사
 ```
 
@@ -124,9 +123,9 @@ bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사
 
 ## 인증 키 교체
 
-[Better Auth의 키 교체 규칙](https://better-auth.com/docs/reference/security#secret-rotation)에 따라 목록의 첫 키로 암호화하고 이전 키는 기존 데이터 복호화에 쓴다. 버전은 중복되지 않는 정수이며 이미 사용한 번호를 재사용하지 않는다.
+[Better Auth의 키 교체 규칙](https://better-auth.com/docs/reference/security#secret-rotation)에 따라 목록의 첫 키로 암호화하고 이전 키는 기존 데이터 복호화에 쓴다. Better Auth가 Worker의 `BETTER_AUTH_SECRETS`를 직접 읽는다. 버전은 중복되지 않는 정수이며 이미 사용한 번호를 재사용하지 않는다.
 
-1. 최초 전환 시 기존 단일 키를 그대로 버전 1에 넣는다. 형식은 `1:<기존 키>`다. 버전 1은 전환 전에 저장된 버전 표시 없는 OAuth 토큰의 복호화에도 쓰인다.
+1. 최초 설정은 `1:<새 키>` 형식이다. 복수형 환경 변수만 사용한다. 버전 표시 없이 암호화한 기존 OAuth 토큰은 이 설정으로 복호화할 수 없으므로 환경 전환 전에 해당 데이터가 있는지 확인한다.
 2. 교체 시 새 키를 앞에 추가한다. 예를 들어 `2:<새 키>,1:<기존 키>` 순서로 Worker 시크릿과 Infisical 백업을 갱신한다. 저장된 토큰이 이전 키를 쓰는 동안에는 그 키를 유지한다.
 3. 현재 버전에서는 서명 키가 바뀌면 기존 세션 쿠키로 인증할 수 없다. 사용자에게 재로그인을 안내하고 진행 중인 Google 로그인은 처음부터 다시 시작한다.
 
@@ -141,9 +140,9 @@ bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사
 [Elysia 2의 Worker 빌드 방식](https://next.elysiajs.com/integrations/cloudflare-worker/)을 따른다. Wrangler가 `bun build.ts`를 실행하면 esbuild의 AOT 플러그인이 `workerd`용 핸들러를 생성한다. Wrangler가 이 결과와 DB 드라이버 등 런타임 의존성을 묶는다.
 
 - `src/index.ts`는 Worker 진입점이다. `src/app.ts`가 `plugins/`와 `routes/`를 조합한다.
-- [Elysia의 Better Auth 연동](https://next.elysiajs.com/integrations/better-auth/)에 따라 `src/plugins/better-auth.ts`에서 인증 핸들러를 마운트한다. Better Auth가 전체 버전 경로를 받아 Google 콜백을 처리한다. 세션이 필요한 경로에만 `auth: true` 매크로를 적용한다.
-- `src/app.ts`는 허용 출처와 사전 요청의 메서드를 검사하고 `@elysia/cors`로 CORS를 처리한다. `src/libs/auth/public.ts`에서 선택한 Better Auth 작업만 워커와 오프라인 OpenAPI 명세에 포함한다.
-- `src/libs/auth/runtime.ts`는 Effect로 요청별 DB 연결 수명을 관리한다.
+- [Elysia의 Better Auth 연동](https://next.elysiajs.com/integrations/better-auth/)에 따라 `src/app.ts`에서 인증 핸들러를 마운트한다. 원본 요청의 전체 경로를 그대로 전달한다.
+- [Cloudflare 연결 지침](https://better-auth.com/docs/guides/cloudflare#database-connections)에 따라 요청마다 DB 풀과 인증 인스턴스를 만들고 응답 후 풀을 닫는다.
+- 허용 출처는 CORS와 Better Auth가 공유한다. 브라우저 사전 요청은 `@elysia/cors`가 처리한다.
 - Worker 진입 파일은 `dist/worker.js`다.
 
 Cloudflare Workers Builds의 프리뷰 빌드 명령은 `bun run test`, 배포 명령은 `bun run wrangler deploy --env preview --message "$WORKERS_CI_COMMIT_SHA"`로 설정한다. 기존 배포 설정을 전환할 때는 Workers Builds의 명령과 Bun 버전, 일반 Worker 시크릿 세 개의 등록 상태를 푸시 전에 확인한다. Worker 호환 날짜는 로컬 테스트용 workerd에서 지원하는 날짜에 맞춘다. 운영 배포는 별도 승인 대상이다.

@@ -248,7 +248,12 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
     },
   )
 
-  await t.test('a rotated key list can decrypt the Google token stored by the previous Worker', async () => {
+  await t.test('a rotated key list can decrypt the Google token stored by the previous Worker', async (t) => {
+    const original = process.env.BETTER_AUTH_SECRETS
+    t.after(() => {
+      if (original === undefined) delete process.env.BETTER_AUTH_SECRETS
+      else process.env.BETTER_AUTH_SECRETS = original
+    })
     const pool = new Pool({ connectionString: database })
     try {
       const result = await pool.query(
@@ -258,13 +263,8 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
       assert.equal(result.rowCount, 1)
       assert.equal(result.rows[0].discarded, true)
 
-      const rotated = createAuth(
-        {
-          ...bindings,
-          BETTER_AUTH_SECRETS: '2:' + randomBytes(32).toString('hex') + ',' + bindings.BETTER_AUTH_SECRETS,
-        },
-        pool,
-      )
+      process.env.BETTER_AUTH_SECRETS = '2:' + randomBytes(32).toString('hex') + ',' + bindings.BETTER_AUTH_SECRETS
+      const rotated = createAuth(bindings, pool)
       const { secretConfig } = await rotated.$context
       for (const [data, plain] of [
         [result.rows[0].access_token, google.accessToken],
