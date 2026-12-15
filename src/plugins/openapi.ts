@@ -41,6 +41,7 @@ export const documentedApi = new Elysia({ name: 'ankk-auth.openapi' }).use(api).
             '로그인한 사용자의 세션은 쿠키로 확인합니다. 다른 출처에서 호출할 때는 등록된 앱에서 credentials를 include로 설정하세요.',
         },
         { name: '서비스 상태', description: '인증 없이 Worker의 응답을 확인합니다.' },
+        { name: 'Admin', description: '사용자와 세션 관리. 서버에서 현재 세션의 권한을 검사합니다.' },
       ],
       security: [],
       components,

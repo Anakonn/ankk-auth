@@ -1,10 +1,15 @@
 import type { BetterAuthOptions } from 'better-auth/minimal'
+import { admin } from 'better-auth/plugins/admin'
+import { defaultRoles } from 'better-auth/plugins/admin/access'
 import { authBasePath } from '../../paths.ts'
+
+export const adminPlugin = admin({ roles: defaultRoles })
 
 /** Shared by schema generation and the Worker. No live connections at import time. */
 export const options = {
   appName: 'ANKK Auth',
   basePath: authBasePath,
+  plugins: [adminPlugin],
   emailAndPassword: { enabled: true },
   account: {
     encryptOAuthTokens: true,

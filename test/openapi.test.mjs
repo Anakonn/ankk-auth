@@ -10,14 +10,19 @@ test('the generated specification documents only the public API and its actual c
   assert.deepEqual(Object.keys(schemes), ['sessionCookie'])
   assert.equal(schemes.sessionCookie.in, 'cookie')
   assert.equal(schemes.sessionCookie.name, '__Secure-ankk-auth.session_token')
-  assert.equal(Object.keys(doc.paths).length, 7)
+  assert.equal(Object.keys(doc.paths).length, 22)
   assert.ok(doc.paths['/v1/health'].get.responses[200])
   for (const { path, method } of publicOperations) {
     const verb = method.toLowerCase()
     assert.deepEqual(Object.keys(doc.paths[path]), [verb])
     const operation = doc.paths[path][verb]
     const optional = path.endsWith('/get-session') || path.endsWith('/sign-out')
-    assert.deepEqual(operation.security, optional ? [{ sessionCookie: [] }, {}] : [])
+    const required = path.includes('/admin/')
+    assert.deepEqual(
+      operation.security,
+      required ? [{ sessionCookie: [] }] : optional ? [{ sessionCookie: [] }, {}] : [],
+    )
+    if (required) assert.deepEqual(operation.tags, ['Admin'])
     assert.ok(operation.responses[503])
     if (method === 'POST') assert.ok(operation.responses[415])
   }
@@ -38,5 +43,5 @@ test('OpenAPI 3.1 references resolve and document only supported providers and m
   assert.equal(password.maxLength, 128)
   const operations = Object.values(doc.paths).map((path) => Object.values(path)[0])
   assert.ok(operations.every((op) => op.operationId && op.summary && op.description))
-  assert.equal(new Set(operations.map((op) => op.operationId)).size, 7)
+  assert.equal(new Set(operations.map((op) => op.operationId)).size, 22)
 })

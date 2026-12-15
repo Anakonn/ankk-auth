@@ -34,6 +34,14 @@ if (false) {
   const login = await sdk.signIn.email({email:'name@example.test',password:'synthetic'})
   // @ts-expect-error No login token in the public result.
   void login.data?.token
+  const users = await sdk.admin.listUsers({ query: { limit: 10 } })
+  const role: string | undefined = users.data?.users[0]?.role
+  const listed = await sdk.admin.listUserSessions({ userId: 'example' })
+  // @ts-expect-error Admin session lists must also omit credentials.
+  void listed.data?.sessions[0].token
+  // @ts-expect-error Admin calls use the same fixed transport.
+  await sdk.admin.getUser({query: {id:'example'}, fetchOptions:{baseURL:'https://other.example.test'}})
+  await sdk.admin.stopImpersonating()
 }
 const result = await sdk.getSession()
 const session: AuthSession | null = result.data

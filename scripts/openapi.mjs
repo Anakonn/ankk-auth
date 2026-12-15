@@ -14,7 +14,7 @@ const generator = betterAuth({
   baseURL: 'https://auth.example.test',
   secrets: [{ version: 1, value: randomBytes(32).toString('hex') }],
   database: drizzleAdapter(drizzle.mock(), { provider: 'pg', schema }),
-  plugins: [openAPI()],
+  plugins: [...options.plugins, openAPI()],
 })
 const spec = await generator.api.generateOpenAPISchema()
 const { authCookies, password } = await generator.$context
@@ -41,6 +41,21 @@ const summaries = {
   signOut: '현재 세션 로그아웃하기',
   getSession: '현재 세션 조회하기',
   callbackGoogle: 'Google 인증 결과 받기',
+  setUserRole: '역할 변경하기',
+  getUser: '사용자 조회하기',
+  createUser: '사용자 만들기',
+  adminUpdateUser: '사용자 수정하기',
+  listUsers: '사용자 목록 조회하기',
+  adminListUserSessions: '사용자의 세션 목록 조회하기',
+  unbanUser: '사용자 차단 해제하기',
+  banUser: '사용자 차단하기',
+  impersonateUser: '사용자로 전환하기',
+  stopImpersonating: '관리자 세션으로 돌아가기',
+  revokeUserSession: '세션 하나 폐기하기',
+  revokeUserSessions: '사용자의 모든 세션 폐기하기',
+  removeUser: '사용자 삭제하기',
+  setUserPassword: '사용자 비밀번호 설정하기',
+  hasPermission: '내 권한 확인하기',
 }
 const optionalSession = ['getSession', 'signOut']
 const securitySchemes = {
@@ -56,7 +71,9 @@ for (const { path, method, schemaPath } of publicOperations) {
   const operation = spec.paths[schemaPath]?.[verb]
   if (!operation) throw new Error('Undocumented route ' + path)
   if (operation.parameters) operation.parameters = operation.parameters.filter((p) => p.in !== 'path')
-  operation.tags = ['Better Auth']
+  const isAdmin = schemaPath.startsWith('/admin/')
+  operation.tags = [isAdmin ? 'Admin' : 'Better Auth']
+  if (isAdmin) operation.operationId ??= schemaPath.slice(7).replace(/-(.)/g, (_, c) => c.toUpperCase())
   const id = operation.operationId
   const success = operation.responses[200]
   const json = success?.content?.['application/json']
@@ -111,7 +128,27 @@ for (const { path, method, schemaPath } of publicOperations) {
     operation.description =
       '세션을 폐기하고 인증 쿠키를 삭제합니다. 서버에서 폐기를 확인하지 못하면 503을 반환합니다.'
   }
-  operation.security = optionalSession.includes(id) ? [{ sessionCookie: [] }, {}] : []
+  operation.security = isAdmin
+    ? [{ sessionCookie: [] }]
+    : optionalSession.includes(id)
+      ? [{ sessionCookie: [] }, {}]
+      : []
+  if (isAdmin) {
+    if (id === 'stopImpersonating') {
+      operation.description = '대리 로그인 세션을 종료하고 원래 관리자 세션으로 돌아갑니다.'
+      operation.requestBody = { content: { 'application/json': { schema: { type: 'object' } } } }
+      operation.responses[200] = {
+        description: '원래 관리자 세션과 사용자',
+        headers: { 'Set-Cookie': cookieHeader },
+        content: spec.paths['/admin/impersonate-user'].post.responses[200].content,
+      }
+    }
+    if (id === 'hasPermission') json.schema.properties.error.type = ['string', 'null']
+    if (id === 'getUser' || id === 'adminUpdateUser') json.schema = { $ref: '#/components/schemas/User' }
+    for (const key of ['password', 'newPassword', 'sessionToken']) {
+      if (body?.properties[key]) body.properties[key].writeOnly = true
+    }
+  }
   const unavailable = ['AUTH_UNAVAILABLE']
   if (id === 'signOut') unavailable.push('SESSION_REVOCATION_UNCONFIRMED')
   operation.responses[503] = workerError('인증 서비스를 사용할 수 없습니다.', unavailable)
@@ -140,7 +177,15 @@ for (const { path, method, schemaPath } of publicOperations) {
   paths[path] = { [verb]: operation }
 }
 const { User, Session } = spec.components.schemas
-for (const field of [User.properties.image, Session.properties.ipAddress, Session.properties.userAgent])
+for (const field of [
+  User.properties.image,
+  User.properties.role,
+  User.properties.banReason,
+  User.properties.banExpires,
+  Session.properties.impersonatedBy,
+  Session.properties.ipAddress,
+  Session.properties.userAgent,
+])
   field.type = ['string', 'null']
 const components = { schemas: { User, Session }, securitySchemes }
 await mkdir('tmp', { recursive: true })

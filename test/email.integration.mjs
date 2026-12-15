@@ -339,7 +339,7 @@ test('the bundled Worker serves the Scalar page and the generated public specifi
   const again = await mf.dispatchFetch(baseURL + '/openapi')
   assert.equal(again.status, 200)
   assert.equal(await again.text(), text)
-  assert.equal(Object.keys(spec.paths).length, 7)
+  assert.equal(Object.keys(spec.paths).length, 22)
   assert.ok(spec.paths['/v1/health'].get.responses[200])
   assert.ok(spec.paths['/v1/auth/callback/google'].get.responses[302])
   assert.equal(response.headers.has('set-cookie'), false)
@@ -386,4 +386,108 @@ test('logout clears cookies but does not claim success when revocation fails', a
   }
   assert.equal((await isolated((auth) => auth.signOut(), signedIn)).status, 200)
   assert.equal((await isolated((auth) => auth.getSession(), signedIn)).data, null)
+})
+
+const fromClient = (ip) =>
+  fixtureClient({
+    baseURL,
+    fetch(url, init) {
+      init.headers.set('origin', allowed)
+      init.headers.set('cf-connecting-ip', ip)
+      return checkedFetch(url, init)
+    },
+  })
+const adminSdk = fromClient('192.0.2.91')
+
+async function adminFixture() {
+  const result = await adminSdk((auth) => auth.signUp.email(credentials()))
+  assert.equal(result.status, 200)
+  assert.equal(result.data.user.role, 'user')
+  const id = result.data.user.id
+  // Bootstrap only in the disposable PostgreSQL cluster guarded by testDatabase().
+  await client.query('UPDATE "user" SET role = $1 WHERE id = $2', ['admin', id])
+  const session = requestWith(result)
+  return { id, run: (operation) => adminSdk(({ admin }) => operation(admin), session) }
+}
+
+test('admin permissions are read from the current session and ordinary signup cannot grant a role', async () => {
+  const list = (auth) => auth.admin.listUsers({ query: { limit: 1 } })
+  assert.equal((await adminSdk(list)).status, 401)
+  const input = credentials()
+  const result = await fromClient('192.0.2.90')((auth) => auth.signUp.email({ ...input, role: 'admin' }))
+  assert.equal(result.status, 200)
+  const userId = result.data.user.id
+  const session = requestWith(result)
+  const permission = (auth) => auth.admin.hasPermission({ permissions: { user: ['list'] } })
+  assert.equal((await adminSdk(permission, session)).data.success, false)
+  assert.equal((await adminSdk(list, session)).status, 403)
+  assert.equal((await adminSdk((auth) => auth.admin.setRole({ userId, role: 'admin' }), session)).status, 403)
+  const { run } = await adminFixture()
+  assert.equal((await run((a) => a.setRole({ userId, role: 'admin' }))).data.user.role, 'admin')
+  assert.equal((await adminSdk(permission, session)).data.success, true)
+  assert.equal((await adminSdk(list, session)).status, 200)
+  assert.equal((await run((a) => a.setRole({ userId, role: 'user' }))).status, 200)
+  assert.equal((await adminSdk(list, session)).status, 403)
+})
+
+test('admin user lifecycle, session revocation, ban and password changes use the published contract', async () => {
+  const { run } = await adminFixture()
+  const input = credentials()
+  const created = await run((a) => a.createUser(input))
+  assert.equal(created.status, 200)
+  const userId = created.data.user.id
+  const login = (app = adminSdk) => app((auth) => auth.signIn.email(input))
+  const user = await run((a) => a.getUser({ query: { id: userId } }))
+  assert.equal(user.data.id, userId)
+  const updated = await run((a) => a.updateUser({ userId, data: { name: 'Updated' } }))
+  assert.equal(updated.data.name, 'Updated')
+  const listed = await run((a) => a.listUsers({ query: { searchValue: input.email, limit: 2 } }))
+  assert.equal(listed.data.users.length, 1)
+  assert.equal(listed.data.users[0].id, userId)
+  const first = requestWith(await login())
+  const sessions = await run((a) => a.listUserSessions({ userId }))
+  assert.equal(sessions.data.sessions.length, 1)
+  assert.ok(!('token' in sessions.data.sessions[0]))
+  const { rows } = await client.query('SELECT token FROM session WHERE user_id = $1', [userId])
+  assert.equal((await run((a) => a.revokeUserSession({ sessionToken: rows[0].token }))).data.success, true)
+  const read = (session) => adminSdk((auth) => auth.getSession(), session)
+  assert.equal((await read(first)).data, null)
+  const second = requestWith(await login())
+  assert.equal((await run((a) => a.revokeUserSessions({ userId }))).data.success, true)
+  assert.equal((await read(second)).data, null)
+  const third = requestWith(await login())
+  const ban = await run((a) => a.banUser({ userId, banReason: 'Fixture', banExpiresIn: 3600 }))
+  assert.equal(ban.data.user.banned, true)
+  assert.equal((await read(third)).data, null)
+  const anotherBrowser = fromClient('192.0.2.92')
+  assert.equal((await login(anotherBrowser)).status, 403)
+  assert.equal((await run((a) => a.unbanUser({ userId }))).data.user.banned, false)
+  const newPassword = credentials().password
+  assert.equal((await run((a) => a.setUserPassword({ userId, newPassword }))).data.status, true)
+  assert.equal((await login(anotherBrowser)).status, 401)
+  input.password = newPassword
+  assert.equal((await login(anotherBrowser)).status, 200)
+  assert.equal((await run((a) => a.removeUser({ userId }))).data.success, true)
+  assert.equal((await run((a) => a.getUser({ query: { id: userId } }))).status, 404)
+})
+
+test('impersonation forwards the admin return cookie and restores the administrator', async () => {
+  const { run, id } = await adminFixture()
+  const userId = (await run((a) => a.createUser(credentials()))).data.user.id
+  const acting = await run((a) => a.impersonateUser({ userId }))
+  assert.equal(acting.status, 200)
+  assert.equal(acting.data.session.impersonatedBy, id)
+  assert.ok(!('token' in acting.data.session))
+  assert.ok(acting.setCookies.some((c) => c.includes('.admin_session=') && c.includes('HttpOnly')))
+  const jar = new Map()
+  for (const cookie of acting.setCookies) {
+    const pair = cookie.split(';')[0]
+    jar.set(pair.split('=')[0], pair)
+  }
+  const impersonated = requestWith({ setCookies: [...jar.values()] })
+  const back = await adminSdk((auth) => auth.admin.stopImpersonating(), impersonated)
+  assert.equal(back.status, 200)
+  assert.equal(back.data.user.id, id)
+  assert.ok(!('token' in back.data.session))
+  assert.equal((await adminSdk((auth) => auth.getSession(), impersonated)).data, null)
 })
