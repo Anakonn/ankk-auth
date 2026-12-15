@@ -139,7 +139,7 @@ for (const { path, method, schemaPath } of publicOperations) {
     json.schema.properties.user = { $ref: '#/components/schemas/User' }
     json.schema.properties.token = {
       type: 'string',
-      description: 'HTTP 원본의 세션 토큰입니다. SDK가 반환값에서 제거합니다.',
+      description: '세션 토큰입니다. 로그에 기록하거나 다른 서비스에 전달하지 마세요.',
     }
     if (id === 'signUpWithEmailAndPassword') {
       operation.description = '가입과 동시에 로그인합니다. 이메일 소유권을 확인하는 메일은 발송하지 않습니다.'

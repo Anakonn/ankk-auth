@@ -1,23 +1,27 @@
-import { createAnkkAuthClient } from '../dist/sdk/client.js'
+import { createAuthClient } from 'better-auth/client'
+import { adminClient, organizationClient } from 'better-auth/client/plugins'
+import { authBasePath } from '../src/paths.ts'
 
-// Capture HTTP metadata for assertions without exposing test state to the SDK.
+// Bind the official client to the test Worker and capture HTTP metadata for assertions.
 export function fixtureClient({ baseURL, fetch }) {
   return async (operation, { request } = {}) => {
     let status
-    let calls = 0
-    const responseHeaders = new Headers()
-    const client = createAnkkAuthClient({
+    let setCookies = []
+    const client = createAuthClient({
       baseURL,
-      request,
-      responseHeaders,
-      async fetch(url, init) {
-        if (++calls !== 1) throw new Error('Unexpected repeated authentication request')
-        const response = await fetch(url, init)
-        status = response.status
-        return response
+      basePath: authBasePath,
+      plugins: [adminClient(), organizationClient()],
+      fetchOptions: {
+        headers: request?.headers,
+        customFetchImpl: fetch,
+        onResponse({ response }) {
+          if (status !== undefined) throw new Error('Unexpected repeated authentication request')
+          status = response.status
+          setCookies = response.headers.getSetCookie()
+        },
       },
     })
     const result = await operation(client)
-    return { ...result, status, setCookies: responseHeaders.getSetCookie() }
+    return { ...result, status, setCookies }
   }
 }

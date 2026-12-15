@@ -7,6 +7,7 @@ import { betterAuth } from '#plugins/better-auth.ts'
 import { publicOperations } from '#libs/auth/public.ts'
 import { Miniflare } from 'miniflare'
 import { Client } from 'pg'
+import { applySetCookies } from 'better-auth/cookies'
 import { fixtureClient } from './client.mjs'
 import { contractFetch } from './contract.mjs'
 
@@ -51,7 +52,7 @@ test.after(async () => {
   await client.end()
 })
 
-const sdk = fixtureClient({
+const browser = fixtureClient({
   baseURL,
   fetch: (input, init) => {
     init.headers.set('Origin', allowed)
@@ -59,9 +60,10 @@ const sdk = fixtureClient({
   },
 })
 const requestWith = (result) => {
-  const cookie = result.setCookies.map((value) => value.split(';')[0]).join('; ')
-  assert.ok(cookie.length > 0)
-  return { request: new Request(baseURL, { headers: { cookie, origin: allowed } }) }
+  const headers = new Headers({ origin: allowed })
+  applySetCookies(headers, result.setCookies)
+  assert.ok(headers.get('cookie'))
+  return { request: new Request(baseURL, { headers }) }
 }
 const credentials = () => ({
   name: 'Example',
@@ -183,7 +185,7 @@ test('route, origin, method and callback boundaries', async () => {
   )
   assert.equal(
     (
-      await sdk((client) =>
+      await browser((client) =>
         client.signIn.social({
           provider: 'google',
           disableRedirect: true,
@@ -197,39 +199,42 @@ test('route, origin, method and callback boundaries', async () => {
 })
 test('signup, session, logout, password verification and expiry', async () => {
   const input = credentials()
-  const created = await sdk((client) => client.signUp.email(input))
+  const created = await browser((client) => client.signUp.email(input))
   assert.equal(created.status, 200, created.error?.code)
   assert.ok(created.setCookies.some((c) => /HttpOnly/i.test(c) && /Secure/i.test(c)))
   const first = requestWith(created)
-  const session = await sdk((client) => client.getSession(), first)
+  const session = await browser((client) => client.getSession(), first)
   assert.equal(session.data?.user.id, created.data.user.id)
-  assert.ok(!('token' in session.data.session))
-  assert.equal((await sdk((client) => client.signOut(), first)).data?.success, true)
-  const revoked = await sdk((client) => client.getSession(), first)
+  assert.ok(session.data.session.userId === created.data.user.id)
+  assert.equal((await browser((client) => client.signOut(), first)).data?.success, true)
+  const revoked = await browser((client) => client.getSession(), first)
   assert.equal(revoked.error, null)
   assert.equal(revoked.data, null)
-  assert.equal((await sdk((client) => client.signIn.email({ ...input, password: randomUUID() }))).status, 401)
+  assert.equal(
+    (await browser((client) => client.signIn.email({ ...input, password: randomUUID() }))).status,
+    401,
+  )
   const callbackURL = allowed + '/signed-in'
-  const loggedIn = await sdk((client) => client.signIn.email({ ...input, callbackURL }))
+  const loggedIn = await browser((client) => client.signIn.email({ ...input, callbackURL }))
   assert.equal(loggedIn.status, 200)
   assert.equal(loggedIn.data.redirect, true)
   assert.equal(loggedIn.data.url, callbackURL)
   const second = requestWith(loggedIn)
-  const id = (await sdk((client) => client.getSession(), second)).data.session.id
+  const id = (await browser((client) => client.getSession(), second)).data.session.id
   await client.query("UPDATE session SET expires_at = now() - interval '1 second' WHERE id=$1", [id])
-  const expired = await sdk((client) => client.getSession(), second)
+  const expired = await browser((client) => client.getSession(), second)
   assert.equal(expired.error, null)
   assert.ok(expired.data === null)
 })
 test('concurrent session reads never create another session', async () => {
-  const created = await sdk((client) => client.signUp.email(credentials()))
+  const created = await browser((client) => client.signUp.email(credentials()))
   assert.equal(created.status, 200)
   const user = created.data.user.id
   const req = requestWith(created)
   await client.query("UPDATE session SET expires_at=now()+interval '1 hour' WHERE user_id=$1", [user])
   const reads = await Promise.all([
-    sdk((client) => client.getSession(), req),
-    sdk((client) => client.getSession(), req),
+    browser((client) => client.getSession(), req),
+    browser((client) => client.getSession(), req),
   ])
   assert.ok(reads.every((r) => r.data?.user.id === user))
   const count = await client.query(
@@ -237,13 +242,13 @@ test('concurrent session reads never create another session', async () => {
     [user],
   )
   assert.equal(count.rowCount, 1)
-  assert.equal((await sdk((client) => client.signOut(), req)).status, 200)
-  assert.equal((await sdk((client) => client.getSession(), req)).data, null)
+  assert.equal((await browser((client) => client.signOut(), req)).status, 200)
+  assert.equal((await browser((client) => client.getSession(), req)).data, null)
 })
 
 test('changing the active signing key requires a new session even while the old decryption key remains', async () => {
   const input = credentials()
-  const signup = await sdk((client) => client.signUp.email(input))
+  const signup = await browser((client) => client.signUp.email(input))
   assert.equal(signup.status, 200)
   const previous = requestWith(signup)
   const rotated = worker({
@@ -266,7 +271,7 @@ test('changing the active signing key requires a new session even while the old 
     const current = requestWith(login)
     assert.ok((await next((client) => client.getSession(), current)).data?.user.id === signup.data.user.id)
     assert.equal((await next((client) => client.signOut(), current)).status, 200)
-    assert.equal((await sdk((client) => client.signOut(), previous)).status, 200)
+    assert.equal((await browser((client) => client.signOut(), previous)).status, 200)
   } finally {
     await rotated.dispose()
   }
@@ -394,37 +399,45 @@ const fromClient = (ip) =>
       return checkedFetch(url, init)
     },
   })
-const adminSdk = fromClient('192.0.2.91')
+const adminClient = fromClient('192.0.2.91')
 
 async function adminFixture() {
-  const result = await adminSdk((auth) => auth.signUp.email(credentials()))
+  const result = await adminClient((auth) => auth.signUp.email(credentials()))
   assert.equal(result.status, 200)
   assert.equal(result.data.user.role, 'user')
   const id = result.data.user.id
   // Bootstrap only in the disposable PostgreSQL cluster guarded by testDatabase().
   await client.query('UPDATE "user" SET role = $1 WHERE id = $2', ['admin', id])
   const session = requestWith(result)
-  return { id, run: (operation) => adminSdk(({ admin }) => operation(admin), session) }
+  return { id, run: (operation) => adminClient(({ admin }) => operation(admin), session) }
 }
 
 test('admin permissions are read from the current session and ordinary signup cannot grant a role', async () => {
   const list = (auth) => auth.admin.listUsers({ query: { limit: 1 } })
-  assert.equal((await adminSdk(list)).status, 401)
+  assert.equal((await adminClient(list)).status, 401)
   const input = credentials()
-  const result = await fromClient('192.0.2.90')((auth) => auth.signUp.email({ ...input, role: 'admin' }))
+  const signup = fromClient('192.0.2.90')
+  const rejected = await signup((auth) => auth.signUp.email({ ...input, role: 'admin' }))
+  assert.equal(rejected.status, 400)
+  assert.equal(rejected.error.code, 'FIELD_NOT_ALLOWED')
+  assert.equal(rejected.setCookies.length, 0)
+  const result = await signup((auth) => auth.signUp.email(input))
   assert.equal(result.status, 200)
   const userId = result.data.user.id
   const session = requestWith(result)
   const permission = (auth) => auth.admin.hasPermission({ permissions: { user: ['list'] } })
-  assert.equal((await adminSdk(permission, session)).data.success, false)
-  assert.equal((await adminSdk(list, session)).status, 403)
-  assert.equal((await adminSdk((auth) => auth.admin.setRole({ userId, role: 'admin' }), session)).status, 403)
+  assert.equal((await adminClient(permission, session)).data.success, false)
+  assert.equal((await adminClient(list, session)).status, 403)
+  assert.equal(
+    (await adminClient((auth) => auth.admin.setRole({ userId, role: 'admin' }), session)).status,
+    403,
+  )
   const { run } = await adminFixture()
   assert.equal((await run((a) => a.setRole({ userId, role: 'admin' }))).data.user.role, 'admin')
-  assert.equal((await adminSdk(permission, session)).data.success, true)
-  assert.equal((await adminSdk(list, session)).status, 200)
+  assert.equal((await adminClient(permission, session)).data.success, true)
+  assert.equal((await adminClient(list, session)).status, 200)
   assert.equal((await run((a) => a.setRole({ userId, role: 'user' }))).status, 200)
-  assert.equal((await adminSdk(list, session)).status, 403)
+  assert.equal((await adminClient(list, session)).status, 403)
 })
 
 test('admin user lifecycle, session revocation, ban and password changes use the published contract', async () => {
@@ -433,7 +446,7 @@ test('admin user lifecycle, session revocation, ban and password changes use the
   const created = await run((a) => a.createUser(input))
   assert.equal(created.status, 200)
   const userId = created.data.user.id
-  const login = (app = adminSdk) => app((auth) => auth.signIn.email(input))
+  const login = (app = adminClient) => app((auth) => auth.signIn.email(input))
   const user = await run((a) => a.getUser({ query: { id: userId } }))
   assert.equal(user.data.id, userId)
   const updated = await run((a) => a.updateUser({ userId, data: { name: 'Updated' } }))
@@ -444,10 +457,10 @@ test('admin user lifecycle, session revocation, ban and password changes use the
   const first = requestWith(await login())
   const sessions = await run((a) => a.listUserSessions({ userId }))
   assert.equal(sessions.data.sessions.length, 1)
-  assert.ok(!('token' in sessions.data.sessions[0]))
-  const { rows } = await client.query('SELECT token FROM session WHERE user_id = $1', [userId])
-  assert.equal((await run((a) => a.revokeUserSession({ sessionToken: rows[0].token }))).data.success, true)
-  const read = (session) => adminSdk((auth) => auth.getSession(), session)
+  const [{ token: sessionToken }] = sessions.data.sessions
+  assert.ok(sessionToken)
+  assert.equal((await run((a) => a.revokeUserSession({ sessionToken }))).data.success, true)
+  const read = (session) => adminClient((auth) => auth.getSession(), session)
   assert.equal((await read(first)).data, null)
   const second = requestWith(await login())
   assert.equal((await run((a) => a.revokeUserSessions({ userId }))).data.success, true)
@@ -474,19 +487,14 @@ test('impersonation forwards the admin return cookie and restores the administra
   const acting = await run((a) => a.impersonateUser({ userId }))
   assert.equal(acting.status, 200)
   assert.equal(acting.data.session.impersonatedBy, id)
-  assert.ok(!('token' in acting.data.session))
+  assert.equal(acting.data.session.userId, userId)
   assert.ok(acting.setCookies.some((c) => c.includes('.admin_session=') && c.includes('HttpOnly')))
-  const jar = new Map()
-  for (const cookie of acting.setCookies) {
-    const pair = cookie.split(';')[0]
-    jar.set(pair.split('=')[0], pair)
-  }
-  const impersonated = requestWith({ setCookies: [...jar.values()] })
-  const back = await adminSdk((auth) => auth.admin.stopImpersonating(), impersonated)
+  const impersonated = requestWith(acting)
+  const back = await adminClient((auth) => auth.admin.stopImpersonating(), impersonated)
   assert.equal(back.status, 200)
   assert.equal(back.data.user.id, id)
-  assert.ok(!('token' in back.data.session))
-  assert.equal((await adminSdk((auth) => auth.getSession(), impersonated)).data, null)
+  assert.equal(back.data.session.userId, id)
+  assert.equal((await adminClient((auth) => auth.getSession(), impersonated)).data, null)
 })
 
 async function organizationFixture(ip) {

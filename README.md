@@ -1,6 +1,6 @@
 # ANKK Auth
 
-ANKK 서비스의 로그인과 세션을 관리하는 Cloudflare Worker와 TypeScript SDK다.
+ANKK 서비스의 로그인과 세션을 관리하는 Cloudflare Worker다.
 Better Auth가 Google 및 이메일·비밀번호 인증을 처리한다. Elysia 2는 HTTP 요청을 받고 Effect v4는 요청별 DB 연결 수명과 오류를 관리한다.
 
 ## 환경
@@ -37,16 +37,22 @@ Google ID 토큰은 로그인 검증에만 쓴다. 계정 생성·갱신 시 DB�
 
 [Elysia의 Better Auth 연동 예제](https://next.elysiajs.com/integrations/better-auth/#openapi)에 따라 빌드할 때 `openAPI()` 플러그인을 등록한 Better Auth 인스턴스에서 `generateOpenAPISchema()`를 한 번 호출한다. 실제 DB나 Google 계정에 연결하지 않는다. 공개한 인증 작업의 경로와 모델만 [Elysia OpenAPI 플러그인](https://next.elysiajs.com/plugins/openapi/)에 넘기고, 상태 확인 경로는 Elysia의 라우트 선언에서 가져온다. Scalar 스크립트와 라이선스는 Worker와 같은 도메인의 정적 파일로 제공한다.
 
-`bun run openapi`는 같은 명세를 `tmp/openapi.json`으로 내보낸다. 명세는 HTTP 원본 기준이다. SDK는 앱에 전달하기 전에 세션 토큰을 제거한다. 통합 검사는 공개 JSON과 내보낸 파일이 일치하는지, 실제 Worker의 요청·응답이 명세에 맞는지 확인한다.
+`bun run openapi`는 같은 명세를 `tmp/openapi.json`으로 내보낸다. 명세는 HTTP 원본 기준이다. 통합 검사는 공개 JSON과 내보낸 파일이 일치하는지, 실제 Worker의 요청·응답이 명세에 맞는지 확인한다.
 
-## SDK
+## Better Auth 공식 클라이언트
 
-`@anakonn/ankk-auth-client`는 [Better Auth 공식 클라이언트](https://www.better-auth.com/docs/concepts/client)를 구성한다. 인증 메서드와 타입은 Better Auth에서 가져온다. 이메일 가입·로그인은 `auth.signUp.email`과 `auth.signIn.email`, Google은 `auth.signIn.social`, 세션 조회와 로그아웃은 `auth.getSession`과 `auth.signOut`으로 호출한다. 서비스 관리에는 `auth.admin`, 조직 관리에는 `auth.organization`을 사용한다. 전송 대상과 방식은 클라이언트를 만들 때 고정한다. 호출별 옵션으로는 `onSuccess`만 허용한다.
+호출 앱에 `bun add --exact better-auth@1.7.30`으로 [Better Auth 공식 클라이언트](https://better-auth.com/docs/concepts/client)를 설치한다. 아래는 프리뷰 브라우저 예제다. 다른 환경에서는 `baseURL`을 해당 환경의 인증 서비스 주소로 설정한다.
 
 ```ts
-import { createAnkkAuthClient } from '@anakonn/ankk-auth-client'
+import { createAuthClient } from 'better-auth/client'
+import { adminClient, organizationClient } from 'better-auth/client/plugins'
 
-const auth = createAnkkAuthClient({ baseURL: 'https://auth.ankk.dev' })
+const auth = createAuthClient({
+  baseURL: 'https://auth.ankk.dev',
+  basePath: '/v1/auth',
+  plugins: [adminClient(), organizationClient()],
+})
+
 const { data: session, error } = await auth.getSession()
 if (error) throw new Error(error.code)
 if (!session) {
@@ -54,24 +60,20 @@ if (!session) {
 }
 ```
 
-브라우저는 쿠키를 자동으로 전송한다. 앱 주소는 인증 서버의 `CLIENT_ORIGINS`에 등록한다. 서버에서는 요청마다 클라이언트를 만들고, 신뢰할 수 있는 환경 설정에서 `baseURL`과 서비스 바인딩을 가져온다.
+이메일 가입과 로그인은 `auth.signUp.email`과 `auth.signIn.email`, 로그아웃은 `auth.signOut()`을 사용한다. 공식 클라이언트가 제공하는 기능 중 이 서비스의 OpenAPI에 공개된 작업만 호출할 수 있다.
 
-```ts
-const responseHeaders = new Headers()
-const auth = createAnkkAuthClient({ baseURL, fetch: binding, request, responseHeaders })
-const { data, error } = await auth.getSession()
-```
+브라우저에서는 등록된 앱 출처와 쿠키 정책에 따라 인증 서버로 쿠키가 전송된다. 앱 주소는 `CLIENT_ORIGINS`에 등록한다. 인증 쿠키는 호스트 전용이다. 다른 호스트의 Worker는 브라우저의 인증 쿠키를 자동으로 받지 않는다. 서버에서 호출할 때는 요청마다 인증 컨텍스트를 분리하고 프레임워크용 Better Auth 쿠키 통합 기능을 사용한다.
 
-서버 응답에 `responseHeaders`의 Set-Cookie 항목을 각각 전달한다. 인증 쿠키는 호스트 전용이다. Google 콜백은 인증 서버 호스트로 돌아오므로 다른 호스트의 프록시 흐름과 섞지 않는다. SDK가 전달하는 쿠키는 인증 서비스의 쿠키로 제한한다. SDK의 성공 결과와 콜백 데이터, 공개 반환 타입에서 세션 토큰을 제외한다. 인증 응답 전체를 기록하거나 브라우저로 전달하지 않는다.
+로그인·세션 조회·관리자 세션 목록의 응답에는 토큰이 포함될 수 있다. 응답 전체를 기록하거나 다른 서비스로 전달하지 않는다. 화면에는 필요한 사용자 정보만 사용한다.
 
 ### 관리자 기능
 
-[Better Auth Admin](https://better-auth.com/docs/plugins/admin)을 서버와 클라이언트에 등록한다. 서버는 플러그인이 제공하는 경로와 HTTP 메서드를 읽고, SDK는 공식 클라이언트의 메서드와 타입을 사용한다. 관리 경로는 `/v1/auth/admin/` 아래에 있고 OpenAPI의 Admin 항목에서 확인할 수 있다.
+[Better Auth Admin](https://better-auth.com/docs/plugins/admin)을 서버와 클라이언트에 등록한다. 서버는 플러그인이 제공하는 경로와 HTTP 메서드를 사용한다. 관리 경로는 `/v1/auth/admin/` 아래에 있고 OpenAPI의 Admin 항목에서 확인할 수 있다.
 
 - 신규 가입자는 `user`다. 기존 계정에 역할이 없어도 관리 권한을 받지 않는다. 관리자 권한은 신원을 확인한 계정에만 부여한다. 첫 관리자는 별도 승인 후 해당 환경의 DB에서 사용자 ID로 지정한다. 가입 순서나 이메일 주소를 기준으로 자동 승격하지 않는다.
 - 서버가 세션과 권한을 확인한다. `checkRolePermission`은 화면 표시용 로컬 검사이고 `hasPermission`은 현재 세션으로 서버에 질의한다. 일반 사용자는 자기 권한을 조회할 수 있다.
 - 사용자 조회·생성·수정·삭제, 역할 및 비밀번호 변경, 차단·해제, 세션 목록과 폐기, 대리 로그인 및 관리자 복귀를 지원한다. 대리 로그인 중에는 복귀에 필요한 HttpOnly 쿠키도 전달한다.
-- SDK는 세션 목록과 성공 콜백에서도 토큰을 제거한다. 사용자 전체 세션을 폐기할 때는 `revokeUserSessions({ userId })`를 쓴다. 개별 폐기에는 별도로 확보한 세션 토큰이 필요하다.
+- 전체 세션 폐기에는 `auth.admin.revokeUserSessions({ userId })`를 쓴다. 개별 세션은 `auth.admin.listUserSessions`로 조회하고 `auth.admin.revokeUserSession`으로 폐기한다.
 - 각 환경에서 새 워커를 배포하기 전에 인증 DB에 생성된 마이그레이션을 적용한다. 사용자 테이블에 역할과 차단 관련 열 4개, 세션 테이블에 대리 로그인 기록 열 1개를 추가한다.
 
 ```ts
@@ -113,12 +115,12 @@ Bun 1.4.5와 PostgreSQL 서버 도구가 필요하다. Wrangler, Node 테스트 
 ```sh
 bun install --frozen-lockfile
 bun run dev           # Infisical dev로 로컬 Worker 실행
-bun run test          # 타입, SDK, 프리뷰 번들, 명세
+bun run test          # 타입, 프리뷰 번들, 명세
 bun run check:effect  # Effect 진단 및 진단기 검증
-bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사, 패키지 설치 검사
+bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사
 ```
 
-통합 검사만 돌리는 `bun run test:postgres`도 SDK와 Worker를 먼저 빌드한다. 검사용 PostgreSQL은 로컬에서 매번 생성하고 종료 시 제거한다. 실제 번들을 workerd에서 실행하며 Google 응답만 모의로 처리한다. 실행 계정은 initdb를 사용할 수 있는 일반 사용자여야 한다. 패키지 검사는 배포 대상 파일 목록을 확인하고 Node.js와 Bun의 전역 타입을 불러오지 않는 별도 프로젝트에서 SDK를 설치해 타입 검사와 호출 검사를 수행한다.
+통합 검사만 돌리는 `bun run test:postgres`도 Worker를 먼저 빌드한다. 검사용 PostgreSQL은 로컬에서 매번 생성하고 종료 시 제거한다. 실제 번들을 workerd에서 실행하며 Google 응답만 모의로 처리한다. 실행 계정은 initdb를 사용할 수 있는 일반 사용자여야 한다.
 
 ## 인증 키 교체
 
@@ -141,18 +143,10 @@ bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사, 패키지 �
 - `src/index.ts`는 Worker 진입점이다. `src/app.ts`가 `plugins/`와 `routes/`를 조합한다.
 - [Elysia의 Better Auth 연동](https://next.elysiajs.com/integrations/better-auth/)에 따라 `src/plugins/better-auth.ts`에서 인증 핸들러를 마운트한다. Better Auth가 전체 버전 경로를 받아 Google 콜백을 처리한다. 세션이 필요한 경로에만 `auth: true` 매크로를 적용한다.
 - `src/app.ts`는 허용 출처와 사전 요청의 메서드를 검사하고 `@elysia/cors`로 CORS를 처리한다. `src/libs/auth/public.ts`에서 선택한 Better Auth 작업만 워커와 오프라인 OpenAPI 명세에 포함한다.
-- `src/libs/auth/runtime.ts`는 Effect로 요청별 DB 연결 수명을 관리한다. `src/client.ts`에서 앱용 클라이언트를 설정한다.
-- Worker 진입 파일은 `dist/worker.js`다. SDK 패키지에는 `dist/sdk/`의 클라이언트와 타입만 담는다.
+- `src/libs/auth/runtime.ts`는 Effect로 요청별 DB 연결 수명을 관리한다.
+- Worker 진입 파일은 `dist/worker.js`다.
 
-Cloudflare Workers Builds의 프리뷰 빌드 명령은 `bun run test`, 배포 명령은 `bun run wrangler deploy --env preview --message "$WORKERS_CI_COMMIT_SHA"`로 설정한다. 기존 배포 설정을 전환할 때는 Workers Builds의 명령과 Bun 버전, 일반 Worker 시크릿 세 개의 등록 상태를 푸시 전에 확인한다. Worker 호환 날짜는 로컬 테스트용 workerd에서 지원하는 날짜에 맞춘다. 운영 배포와 SDK 게시는 별도 승인 대상이다.
-
-### SDK 발행
-
-호출 앱의 프리뷰에서 배포 후보 패키지를 설치하고 인증 흐름을 확인한다. 승인 후 `preview`를 `main`에 병합하고, SDK 발행을 승인받으면 병합 커밋에 `sdk-v<package.json 버전>` 태그를 만들어 푸시한다. 일반 브랜치 푸시와 PR 병합만으로는 패키지가 발행되지 않는다.
-
-[SDK 발행 워크플로](.github/workflows/publish-sdk.yml)는 태그의 버전과 `main`의 첫 번째 부모 이력을 확인하고 `bun run test:ci`를 실행한다. 별도 프로젝트에서 파일 목록과 타입, 모의 세션 조회를 검증한 압축 파일을 비공개 GitHub Packages에 게시한다. 같은 버전이 이미 있으면 무결성 값이 일치할 때만 설치 검사로 넘어간다. 게시 후에는 별도 디렉터리에 해당 버전을 설치하고 버전, 무결성, 모의 세션 조회를 다시 확인한다.
-
-호출 앱은 GitHub Packages에서 `@anakonn` 범위에 대한 읽기 권한을 설정하고 검증한 버전을 정확히 고정한다. 프리뷰와 운영은 같은 SDK를 사용하고 각 환경의 인증 서버 주소를 전달한다.
+Cloudflare Workers Builds의 프리뷰 빌드 명령은 `bun run test`, 배포 명령은 `bun run wrangler deploy --env preview --message "$WORKERS_CI_COMMIT_SHA"`로 설정한다. 기존 배포 설정을 전환할 때는 Workers Builds의 명령과 Bun 버전, 일반 Worker 시크릿 세 개의 등록 상태를 푸시 전에 확인한다. Worker 호환 날짜는 로컬 테스트용 workerd에서 지원하는 날짜에 맞춘다. 운영 배포는 별도 승인 대상이다.
 
 ## 이전 프리뷰 로그인 검증 기록
 

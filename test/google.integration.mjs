@@ -6,6 +6,7 @@ import { symmetricDecrypt } from 'better-auth/crypto'
 import { Pool } from 'pg'
 import { createAuth } from '#libs/auth/index.ts'
 import { convertV4MiniflareOptions, Miniflare, NoOpLog } from 'miniflare'
+import { applySetCookies } from 'better-auth/cookies'
 import { fixtureClient } from './client.mjs'
 import { contractFetch } from './contract.mjs'
 
@@ -88,7 +89,9 @@ function cookiePair(cookies, name) {
   assert.equal(matches.length, 1, 'expected a single secure ' + name + ' cookie')
   const [line] = matches
   assert.ok(/;\s*HttpOnly\b/i.test(line) && /;\s*Secure\b/i.test(line), 'expected HttpOnly and Secure')
-  return line.split(';', 1)[0]
+  const headers = new Headers()
+  applySetCookies(headers, matches)
+  return headers.get('cookie')
 }
 
 function assertRejected(response, reason) {
@@ -292,7 +295,7 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
     assert.ok(!invalid.setCookies.some((line) => line.includes('ankk-auth.session_token=')))
     const valid = await submit(google.idToken())
     assert.equal(valid.status, 200)
-    assert.ok(valid.data?.user.email === email && !('token' in valid.data))
+    assert.ok(valid.data?.user.email === email && valid.data.user.emailVerified)
     await checkSession(valid.setCookies)
     const pool = new Pool({ connectionString: database })
     try {

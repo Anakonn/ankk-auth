@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import Ajv from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
 
-// Validate the HTTP payload before the SDK removes credentials. Never log fixtures.
+// Validate the unmodified HTTP payload. Never log fixtures.
 export function contractFetch(worker, origin) {
   let contract
   async function load() {
