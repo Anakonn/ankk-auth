@@ -1,0 +1,6 @@
+version: 1
+general:
+    domain: https://infisical.ankk.app
+secrets-management:
+    default-environment: dev
+    project-id: 056d7979-c523-48f1-bbf5-188fc0c9b29d

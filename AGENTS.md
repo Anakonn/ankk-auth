@@ -2,14 +2,14 @@
 
 앙크 서비스가 공통으로 사용하는 인증 API와 SDK를 개발한다. 인증 동작을 변경할 때는 기존 호출 앱과 발급된 세션에 미치는 영향을 확인한다.
 
-이 저장소는 공개되어 있다. 비밀값은 Infisical에서 관리하고 필요한 명령에만 주입한다. 비밀번호, 인증 코드, 토큰, 쿠키, 서명 키, 개인 정보는 소스·테스트 기록·로그·이슈·PR에 남기지 않는다.
+이 저장소는 공개되어 있다. 실행 시 필요한 비밀값은 환경별 Worker 시크릿으로 등록한다. Infisical은 백업과 로컬 개발용 인증값·DB 연결 정보 주입에만 사용한다. 비밀번호, 인증 코드, 토큰, 쿠키, 서명 키, 개인 정보는 소스·테스트 기록·로그·이슈·PR에 남기지 않는다.
 
 ## Effect
 
 - 인증, 세션 관리, 토큰 발급·갱신·폐기 흐름에는 Effect v4를 사용한다. 작업 전에 `node_modules/effect/AGENTS.md`를 끝까지 읽고 설치된 버전의 예제와 `node_modules/effect/src` 구현을 확인한다.
 - Effect 실행과 서비스 주입은 Worker 내부에서 처리한다. SDK의 공개 타입과 런타임에 Effect를 노출하지 않는다.
 - 조회용 재시도 정책을 일회용 코드 소비나 토큰 갱신에 일괄 적용하지 않는다. 응답이 끊기면 기존 요청의 처리 결과를 확인한 뒤 재시도 여부를 결정한다.
-- 프로젝트 초기 설정에 타입 생성과 Effect 진단 스크립트를 포함한다. `pnpm typegen` 후 `pnpm check:effect`로 소스와 진단 예제를 검사한다.
+- 프로젝트 초기 설정에 타입 생성과 Effect 진단 스크립트를 포함한다. `bun run typegen` 후 `bun run check:effect`로 소스와 진단 예제를 검사한다.
 
 ## Graphify
 
@@ -17,11 +17,14 @@
 - 전체 구조는 `graphify-out/wiki/index.md`가 있으면 먼저 읽는다. `graphify-out/GRAPH_REPORT.md`는 전체 설계를 검토하거나 조회 결과가 부족할 때 참고한다.
 - 그래프 파일에 변경분이 있어도 조회한다. 그래프 자체의 오류나 노후화를 조사할 때는 소스와 대조한다. 의미 있는 코드 변경 후에는 `graphify update .`로 갱신할지 검토한다.
 
-## PostgreSQL 마이그레이션
+## Better Auth와 PostgreSQL 마이그레이션
 
-- Drizzle 스키마를 기준으로 저장소 루트에서 `npx drizzle-kit generate`를 실행한다. 생성된 SQL을 검토하고 대상 DB와 권한을 확인한 뒤 `npx drizzle-kit migrate`로 적용한다. 자동 생성된 파일과 적용 이력을 임의로 수정하지 않는다.
+- `betterAuth`는 `better-auth/minimal`에서 가져오고 PostgreSQL에는 Drizzle 어댑터로 연결한다. Kysely와 Better Auth 내장 마이그레이션 명령(`auth migrate`)은 사용하지 않는다.
+- 인증 테이블을 추가하거나 변경할 때는 Better Auth 설정과 플러그인을 먼저 수정한 뒤 `auth generate`로 Drizzle 스키마를 생성한다.
+- 저장소 루트에서 `bun run drizzle-kit generate`로 Drizzle 스키마의 변경 사항을 마이그레이션 SQL로 생성한다. SQL을 검토하고 대상 DB와 권한을 확인한 뒤 `bun run drizzle-kit migrate`로 적용한다. 자동 생성된 파일과 적용 이력을 임의로 수정하지 않는다.
+- 인증 스키마와 그에 따른 마이그레이션 SQL은 수동으로 작성하거나 수정하지 않는다. 인증 스키마 변경에는 아래 커스텀 SQL 예외를 적용하지 않는다.
 - Drizzle 기본 기능으로 표현할 수 없는 변경에만 커스텀 SQL을 사용하고 이유를 남긴다. 테이블·열·인덱스처럼 자동 생성 가능한 변경은 스키마에 반영한다.
-- 한 번만 실행할 SQL은 `npx drizzle-kit generate --custom --name=<이름>`으로 생성한 폴더의 빈 SQL 파일에 작성한다.
+- 한 번만 실행할 SQL은 `bun run drizzle-kit generate --custom --name=<이름>`으로 생성한 폴더의 빈 SQL 파일에 작성한다.
 - 반복 적용할 설정만 `drizzle/custom/`에 두고 필요한 모듈을 명시적으로 호출한다. 같은 설정으로 다시 실행해도 기존 계정·세션·마이그레이션 이력이 보존되는지 검증한다.
 
 ## 테스트 기록과 임시 파일
@@ -52,7 +55,7 @@
 ## Worker 배포
 
 - 프리뷰와 운영 Worker는 GitHub에 연동된 Cloudflare Workers Builds로만 배포한다. Wrangler CLI, 대시보드, API를 통한 직접 배포는 금지한다. 로컬 번들 검증에는 `--dry-run`을 사용한다.
-- `preview` 푸시는 프리뷰, `main` PR 병합은 운영 빌드에 연결한다. 빌드 감시 경로에서 `*.md`, `*.mdx`, `docs/*`, `.gitignore`, `.github/*`를 제외하고 `pnpm test` 통과 후 자동 배포하도록 구성한다.
+- `preview` 푸시는 프리뷰, `main` PR 병합은 운영 빌드에 연결한다. 빌드 감시 경로에서 `*.md`, `*.mdx`, `docs/*`, `.gitignore`, `.github/*`를 제외하고 `bun run test` 통과 후 자동 배포하도록 구성한다.
 - 환경별 DB, 시크릿, 도메인과 콜백 주소를 분리한다. 배포마다 Git 커밋과 실제 트래픽을 받는 Cloudflare 버전 ID를 대조해 기록한다. 운영 반영 전 호출 앱의 프리뷰에서 고정된 SDK로 인증 흐름을 검증한다.
 
 ## 웹훅과 인증 콜백

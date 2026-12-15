@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ankk-auth-local",
+  "main": "dist/worker.js",
+  "build": { "command": "bun build.ts", "watch_dir": ["src", "scripts/openapi.mjs"] },
+  "assets": { "directory": "./dist/assets" },
+  "compatibility_date": "2026-12-08",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "env": {
+    "local": {
+      "vars": { "AUTH_ORIGIN": "http://localhost:8787", "CLIENT_ORIGINS": "" },
+      "secrets": { "required": ["BETTER_AUTH_SECRETS", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] },
+      "hyperdrive": [
+        {
+          "binding": "POSTGRES",
+          "id": "local",
+        },
+      ],
+    },
+    "preview": {
+      "name": "ankk-auth-preview",
+      "routes": [{ "pattern": "auth.ankk.dev", "custom_domain": true }],
+      "vars": { "AUTH_ORIGIN": "https://auth.ankk.dev", "CLIENT_ORIGINS": "" },
+      "secrets": { "required": ["BETTER_AUTH_SECRETS", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] },
+      "hyperdrive": [{ "binding": "POSTGRES", "id": "68b4f684731f4d5fb59f5d2b5d6d2200" }],
+    },
+  },
+}

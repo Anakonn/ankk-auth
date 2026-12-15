@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "paths": {
+      "#libs/*": ["./src/libs/*"],
+      "#plugins/*": ["./src/plugins/*"]
+    },
+    "lib": ["ES2024"],
+    "types": ["node"],
+    "allowImportingTsExtensions": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "files": ["tmp/worker-configuration.d.ts"],
+  "include": ["build.ts", "src/**/*.ts", "auth.config.ts", "drizzle.config.ts"]
+}
