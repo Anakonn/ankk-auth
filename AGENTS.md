@@ -17,9 +17,12 @@
 - 전체 구조는 `graphify-out/wiki/index.md`가 있으면 먼저 읽는다. `graphify-out/GRAPH_REPORT.md`는 전체 설계를 검토하거나 조회 결과가 부족할 때 참고한다.
 - 그래프 파일에 변경분이 있어도 조회한다. 그래프 자체의 오류나 노후화를 조사할 때는 소스와 대조한다. 의미 있는 코드 변경 후에는 `graphify update .`로 갱신할지 검토한다.
 
-## PostgreSQL 마이그레이션
+## Better Auth와 PostgreSQL 마이그레이션
 
-- Drizzle 스키마를 기준으로 저장소 루트에서 `npx drizzle-kit generate`를 실행한다. 생성된 SQL을 검토하고 대상 DB와 권한을 확인한 뒤 `npx drizzle-kit migrate`로 적용한다. 자동 생성된 파일과 적용 이력을 임의로 수정하지 않는다.
+- `betterAuth`는 `better-auth/minimal`에서 가져오고 PostgreSQL에는 Drizzle 어댑터로 연결한다. Kysely와 Better Auth 내장 마이그레이션 명령(`auth migrate`)은 사용하지 않는다.
+- 인증 테이블을 추가하거나 변경할 때는 Better Auth 설정과 플러그인을 먼저 수정한 뒤 `auth generate`로 Drizzle 스키마를 생성한다.
+- 저장소 루트에서 `npx drizzle-kit generate`로 Drizzle 스키마의 변경 사항을 마이그레이션 SQL로 생성한다. SQL을 검토하고 대상 DB와 권한을 확인한 뒤 `npx drizzle-kit migrate`로 적용한다. 자동 생성된 파일과 적용 이력을 임의로 수정하지 않는다.
+- 인증 스키마와 그에 따른 마이그레이션 SQL은 수동으로 작성하거나 수정하지 않는다. 인증 스키마 변경에는 아래 커스텀 SQL 예외를 적용하지 않는다.
 - Drizzle 기본 기능으로 표현할 수 없는 변경에만 커스텀 SQL을 사용하고 이유를 남긴다. 테이블·열·인덱스처럼 자동 생성 가능한 변경은 스키마에 반영한다.
 - 한 번만 실행할 SQL은 `npx drizzle-kit generate --custom --name=<이름>`으로 생성한 폴더의 빈 SQL 파일에 작성한다.
 - 반복 적용할 설정만 `drizzle/custom/`에 두고 필요한 모듈을 명시적으로 호출한다. 같은 설정으로 다시 실행해도 기존 계정·세션·마이그레이션 이력이 보존되는지 검증한다.

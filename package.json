@@ -1,0 +1,61 @@
+{
+  "name": "@anakonn/ankk-auth",
+  "version": "0.1.0",
+  "description": "ANKK authentication client",
+  "type": "module",
+  "packageManager": "pnpm@11.15.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Anakonn/ankk-auth.git"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com",
+    "access": "restricted"
+  },
+  "scripts": {
+    "dev": "wrangler dev --env local",
+    "typegen": "node scripts/build-worker.mjs && wrangler types tmp/worker-configuration.d.ts --env-interface WorkerEnv --env preview",
+    "typecheck": "pnpm typegen && tsc --noEmit",
+    "check:effect": "pnpm typegen && tsc -p test/tsconfig.effect-probe.json && effect-tsgo tsc -p tsconfig.effect.json --pretty false && node scripts/check-effect.mjs",
+    "build:sdk": "tsc -p tsconfig.sdk.json",
+    "prepack": "pnpm build:sdk",
+    "db:schema": "auth generate --config ./auth.config.ts --output ./src/auth-schema.ts",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "preview:dry-run": "wrangler deploy --env preview --dry-run --outdir tmp/preview",
+    "test": "pnpm typecheck && pnpm build:sdk && pnpm preview:dry-run && node --test test/*.test.mjs && pnpm openapi",
+    "test:postgres": "bash scripts/test-postgres.sh test/*.integration.mjs",
+    "test:ci": "pnpm test && pnpm check:effect && pnpm test:postgres && pnpm test:sdk",
+    "test:sdk": "bash scripts/test-sdk.sh",
+    "openapi": "node scripts/openapi.mjs"
+  },
+  "devDependencies": {
+    "@better-auth/drizzle-adapter": "1.7.30",
+    "@effect/tsgo": "0.76.2",
+    "@elysia/openapi": "2.0.0-rc.2",
+    "@types/node": "24.19.4",
+    "@types/pg": "8.23.1",
+    "auth": "1.7.30",
+    "better-auth": "1.7.30",
+    "drizzle-kit": "1.0.0-rc.6",
+    "drizzle-orm": "1.0.0-rc.6",
+    "effect": "4.2.1",
+    "elysia": "2.0.0-rc.9",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261208.1",
+    "pg": "8.23.1",
+    "prettier": "3.10.2",
+    "typescript": "7.0.2",
+    "wrangler": "4.173.1"
+  }
+}
