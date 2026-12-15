@@ -10,6 +10,10 @@ test('the generated specification documents only the public API and its actual c
   assert.equal(schemes.sessionCookie.in, 'cookie');
   assert.equal(schemes.sessionCookie.name, '__Secure-ankk-auth.session_token');
   assert.ok(doc.paths['/v1/health'].get.responses[200]);
+  assert.deepEqual(doc.paths['/v1/auth/sign-in/email'].post.security, []);
+  assert.deepEqual(doc.paths['/v1/auth/sign-in/social'].post.security, []);
+  assert.deepEqual(doc.paths['/v1/auth/get-session'].get.security, [{ sessionCookie: [] }, {}]);
+  assert.equal(doc.paths['/v1/auth/delete-user/callback'].get.operationId, 'deleteUser_callback');
   assert.deepEqual(doc.paths['/v1/auth/list-sessions'].get.security, [{ sessionCookie: [] }]);
   assert.deepEqual(Object.keys(doc.paths['/v1/auth/get-session']), ['get']);
   assert.ok(doc.paths['/v1/auth/callback/google'].post.responses[302]);

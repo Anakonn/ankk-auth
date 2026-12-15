@@ -67,21 +67,14 @@ const credentials = () => ({
   email: randomUUID() + '@example.test',
   password: randomBytes(22).toString('hex')
 });
-test('auth fails closed with a missing Worker secret while health remains available', async () => {
-  for (const key of ['BETTER_AUTH_SECRETS', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET']) {
-    const incomplete = { ...bindings };
-    delete incomplete[key];
-    const instance = worker(incomplete);
-    try {
-      const health = await instance.dispatchFetch(baseURL + '/v1/health');
-      assert.equal(health.status, 200);
-      assert.deepEqual(await health.json(), { ok: true });
-      const auth = await instance.dispatchFetch(baseURL + '/v1/auth/get-session');
-      assert.equal(auth.status, 503, key);
-      assert.deepEqual(await auth.json(), { code: 'AUTH_UNAVAILABLE' });
-    } finally {
-      await instance.dispose();
-    }
+test('the contract also describes Elysia errors when authentication configuration is invalid', async () => {
+  const instance = worker({ ...bindings, BETTER_AUTH_SECRETS: 'invalid' });
+  try {
+    const response = await contractFetch(instance, baseURL)(baseURL + '/v1/auth/get-session');
+    assert.equal(response.status, 500);
+    assert.match(response.headers.get('content-type'), /^application\/problem\+json/);
+  } finally {
+    await instance.dispose();
   }
 });
 

@@ -51,9 +51,6 @@ export const app = new Elysia({ strictPath: true })
     if (!new URL(request.url).pathname.startsWith(authBasePath + '/')) return new Response(null, { status: 404 });
     // Load bindings at request time. The AOT compiler runs outside workerd.
     const { env } = await import('cloudflare:workers');
-    if (!env.POSTGRES || !env.BETTER_AUTH_SECRETS?.trim() || !env.GOOGLE_CLIENT_ID?.trim() || !env.GOOGLE_CLIENT_SECRET?.trim())
-      return Response.json({ code: 'AUTH_UNAVAILABLE' }, { status: 503 });
-
     const pool = createPool(env.POSTGRES);
     try {
       const auth = createAuth(env, pool);

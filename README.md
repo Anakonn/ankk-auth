@@ -35,7 +35,7 @@ Google ID 토큰은 로그인 검증에만 쓴다. 계정 생성·갱신 시 DB�
 
 `bun run dev`로 로컬 Worker를 시작한 뒤 [Scalar 문서](http://localhost:8787/openapi) 또는 [OpenAPI JSON](http://localhost:8787/openapi/json)을 연다. 두 경로는 인증 없이 읽을 수 있다. 문서에서 인증 요청을 실행하는 기능은 꺼 두었다.
 
-[Elysia의 Better Auth 연동 예제](https://next.elysiajs.com/integrations/better-auth/#openapi)에 따라 빌드할 때 `openAPI()` 플러그인을 등록한 Better Auth 인스턴스에서 `generateOpenAPISchema()`를 한 번 호출한다. 실제 DB나 Google 계정에 연결하지 않는다. 공개한 인증 작업의 경로와 모델만 [Elysia OpenAPI 플러그인](https://next.elysiajs.com/plugins/openapi/)에 넘기고, 상태 확인 경로는 Elysia의 라우트 선언에서 가져온다. Scalar 스크립트와 라이선스는 Worker와 같은 도메인의 정적 파일로 제공한다.
+[Elysia의 Better Auth 연동 예제](https://next.elysiajs.com/integrations/better-auth/#openapi)에 따라 빌드할 때 `openAPI()` 플러그인을 등록한 Better Auth 인스턴스에서 `generateOpenAPISchema()`를 한 번 호출한다. 실제 DB나 Google 계정에 연결하지 않는다. 작업 설명과 응답 스키마는 공식 생성 결과를 기본으로 쓴다. 쿠키 인증, Google 리디렉션, 누락된 성공 응답처럼 실제 동작과 차이가 있는 부분만 보정한다. 공개한 인증 작업의 경로와 모델만 [Elysia OpenAPI 플러그인](https://next.elysiajs.com/plugins/openapi/)에 넘기고, 상태 확인 경로는 Elysia의 라우트 선언에서 가져온다. Scalar 스크립트와 라이선스는 Worker와 같은 도메인의 정적 파일로 제공한다.
 
 `bun run openapi`는 같은 명세를 `tmp/openapi.json`으로 내보낸다. 명세는 HTTP 원본 기준이다. 통합 검사는 공개 JSON과 내보낸 파일이 일치하는지, 실제 Worker의 요청·응답이 명세에 맞는지 확인한다.
 

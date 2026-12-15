@@ -20,8 +20,8 @@ export function contractFetch(worker, origin) {
     const operation = spec.paths[path]?.[method];
     assert.ok(operation, 'Undocumented operation');
     const ref = 'urn:ankk:auth#/paths/' + path.replaceAll('/', '~1') + '/' + method;
-    function check(key, value) {
-      const valid = validator.validate(ref + '/' + key + '/content/application~1json/schema', value);
+    function check(key, value, mediaType = 'application/json') {
+      const valid = validator.validate(ref + '/' + key + '/content/' + mediaType.replace('/', '~1') + '/schema', value);
       const problems = validator.errors?.map((e) => e.instancePath + ' ' + e.keyword).join(', ');
       assert.ok(valid, operation.operationId + ' ' + key + ' ' + problems);
     }
@@ -32,9 +32,10 @@ export function contractFetch(worker, origin) {
     assert.ok(declared, operation.operationId + ' undocumented HTTP ' + response.status);
     for (const [name, header] of Object.entries(declared.headers ?? {}))
       if (header.required) assert.ok(response.headers.has(name), operation.operationId + ' missing ' + name);
-    if (declared.content?.['application/json']) {
-      assert.match(response.headers.get('content-type'), /^application\/json/);
-      check('responses/' + response.status, await response.clone().json());
+    if (declared.content) {
+      const mediaType = response.headers.get('content-type')?.split(';')[0];
+      assert.ok(declared.content[mediaType], operation.operationId + ' undocumented response type');
+      check('responses/' + response.status, await response.clone().json(), mediaType);
     }
     return response;
   };
