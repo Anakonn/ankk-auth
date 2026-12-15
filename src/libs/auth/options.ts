@@ -1,15 +1,18 @@
 import type { BetterAuthOptions } from 'better-auth/minimal'
 import { admin } from 'better-auth/plugins/admin'
 import { defaultRoles } from 'better-auth/plugins/admin/access'
+import { organization } from 'better-auth/plugins/organization'
 import { authBasePath } from '../../paths.ts'
-
-export const adminPlugin = admin({ roles: defaultRoles })
 
 /** Shared by schema generation and the Worker. No live connections at import time. */
 export const options = {
   appName: 'ANKK Auth',
   basePath: authBasePath,
-  plugins: [adminPlugin],
+  plugins: [
+    admin({ roles: defaultRoles }),
+    // Email/password signup does not require verification. An invitation does.
+    organization({ requireEmailVerificationOnInvitation: true }),
+  ],
   emailAndPassword: { enabled: true },
   account: {
     encryptOAuthTokens: true,

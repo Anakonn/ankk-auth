@@ -41,10 +41,10 @@ Google ID 토큰은 로그인 검증에만 쓴다. 계정 생성·갱신 시 DB�
 
 ## SDK
 
-`@anakonn/ankk-auth`는 [Better Auth 공식 클라이언트](https://www.better-auth.com/docs/concepts/client)를 구성한다. 인증 메서드와 타입은 Better Auth에서 가져온다. 이메일 가입·로그인은 `auth.signUp.email`과 `auth.signIn.email`, Google은 `auth.signIn.social`, 세션 조회와 로그아웃은 `auth.getSession`과 `auth.signOut`으로 호출한다. 관리자 기능은 `auth.admin`에서 제공한다. 전송 대상과 방식은 클라이언트를 만들 때 고정한다. 호출별 옵션으로는 `onSuccess`만 허용한다.
+`@anakonn/ankk-auth-client`는 [Better Auth 공식 클라이언트](https://www.better-auth.com/docs/concepts/client)를 구성한다. 인증 메서드와 타입은 Better Auth에서 가져온다. 이메일 가입·로그인은 `auth.signUp.email`과 `auth.signIn.email`, Google은 `auth.signIn.social`, 세션 조회와 로그아웃은 `auth.getSession`과 `auth.signOut`으로 호출한다. 서비스 관리에는 `auth.admin`, 조직 관리에는 `auth.organization`을 사용한다. 전송 대상과 방식은 클라이언트를 만들 때 고정한다. 호출별 옵션으로는 `onSuccess`만 허용한다.
 
 ```ts
-import { createAnkkAuthClient } from '@anakonn/ankk-auth'
+import { createAnkkAuthClient } from '@anakonn/ankk-auth-client'
 
 const auth = createAnkkAuthClient({ baseURL: 'https://auth.ankk.dev' })
 const { data: session, error } = await auth.getSession()
@@ -80,6 +80,22 @@ if (permission.data?.success) {
   const result = await auth.admin.listUsers({ query: { limit: 20, offset: 0 } })
   if (result.error) throw new Error(result.error.message)
 }
+```
+
+### 조직과 멤버
+
+[Better Auth Organization](https://better-auth.com/docs/plugins/organization)의 기본 조직 기능을 사용한다. HTTP 경로는 `/v1/auth/organization/` 아래에 있고 OpenAPI의 Organization 항목에서 확인할 수 있다.
+
+- 로그인한 사용자가 조직을 만들면 해당 조직의 `owner`가 된다. 조직별 `owner`, `admin`, `member` 역할과 서비스 관리자 권한은 독립적이다. 선택한 조직은 세션의 `activeOrganizationId`에 저장된다.
+- 초대 메일 발송은 연결하지 않았다. 이메일이 인증된 수신자가 `listUserInvitations()`로 대기 중인 초대를 조회하고 `acceptInvitation({ invitationId })` 또는 `rejectInvitation({ invitationId })`로 응답한다. 이메일 가입만으로는 주소가 인증되지 않는다.
+- 직접 멤버를 추가하는 서버 전용 메서드와 선택 기능인 팀 및 동적 역할 관리는 공개하지 않는다.
+- 배포 전에 생성된 마이그레이션을 적용한다. 조직, 멤버, 초대 테이블과 세션의 활성 조직 열을 추가한다.
+
+```ts
+const result = await auth.organization.create({ name: 'Example', slug: 'example' })
+if (result.error) throw new Error(result.error.message)
+const organizationId = result.data.id
+const members = await auth.organization.listMembers({ query: { organizationId } })
 ```
 
 ## 개발과 검사

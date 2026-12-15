@@ -4,6 +4,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { Elysia } from 'elysia'
 import { betterAuth } from '#plugins/better-auth.ts'
+import { publicOperations } from '#libs/auth/public.ts'
 import { Miniflare } from 'miniflare'
 import { Client } from 'pg'
 import { fixtureClient } from './client.mjs'
@@ -144,16 +145,10 @@ test('the API prefix is required exactly once for health and authentication', as
   }
 })
 
-test('only the six registered Better Auth operations allow preflight and their declared method', async () => {
+test('registered Better Auth operations allow preflight and their declared method only', async () => {
   const base = baseURL + '/v1/auth/'
-  for (const [route, method] of [
-    ['callback/google', 'GET'],
-    ['get-session', 'GET'],
-    ['sign-up/email', 'POST'],
-    ['sign-in/email', 'POST'],
-    ['sign-in/social', 'POST'],
-    ['sign-out', 'POST'],
-  ]) {
+  for (const { path, method } of publicOperations) {
+    const route = path.slice('/v1/auth/'.length)
     const preflight = await mf.dispatchFetch(base + route, {
       method: 'OPTIONS',
       headers: { Origin: allowed },
@@ -339,7 +334,7 @@ test('the bundled Worker serves the Scalar page and the generated public specifi
   const again = await mf.dispatchFetch(baseURL + '/openapi')
   assert.equal(again.status, 200)
   assert.equal(await again.text(), text)
-  assert.equal(Object.keys(spec.paths).length, 22)
+  assert.equal(Object.keys(spec.paths).length, 44)
   assert.ok(spec.paths['/v1/health'].get.responses[200])
   assert.ok(spec.paths['/v1/auth/callback/google'].get.responses[302])
   assert.equal(response.headers.has('set-cookie'), false)
@@ -348,6 +343,8 @@ test('the bundled Worker serves the Scalar page and the generated public specifi
 
 test('unselected Better Auth handlers stay off the public Worker', async () => {
   for (const path of [
+    '/v1/auth/organization/add-member',
+    '/v1/auth/organization/create-team',
     '/v1/auth/reference',
     '/v1/auth/open-api/generate-schema',
     '/v1/auth/ok',
@@ -490,4 +487,117 @@ test('impersonation forwards the admin return cookie and restores the administra
   assert.equal(back.data.user.id, id)
   assert.ok(!('token' in back.data.session))
   assert.equal((await adminSdk((auth) => auth.getSession(), impersonated)).data, null)
+})
+
+async function organizationFixture(ip) {
+  const app = fromClient(ip)
+  const input = credentials()
+  const signup = await app((auth) => auth.signUp.email(input))
+  assert.equal(signup.status, 200)
+  const session = requestWith(signup)
+  return {
+    id: signup.data.user.id,
+    email: input.email,
+    call: (operation) => app(operation, session),
+    run: (operation) => app(({ organization }) => operation(organization), session),
+  }
+}
+
+test('organizations require a session and switching organizations preserves membership boundaries', async () => {
+  const anonymous = fromClient('192.0.2.100')
+  assert.equal((await anonymous((auth) => auth.organization.list())).status, 401)
+  const owner = await organizationFixture('192.0.2.101')
+  const slug = 'group-' + randomUUID()
+  assert.equal((await owner.run((o) => o.checkSlug({ slug }))).data.status, true)
+  const created = await owner.run((o) => o.create({ name: 'Group', slug }))
+  assert.equal(created.status, 200)
+  const organizationId = created.data.id
+  const renamed = await owner.run((o) => o.update({ organizationId, data: { name: 'Renamed' } }))
+  assert.equal(renamed.data.name, 'Renamed')
+  const active = async () => (await owner.call((a) => a.getSession())).data.session.activeOrganizationId
+  assert.equal(await active(), organizationId)
+  assert.equal((await owner.run((o) => o.getActiveMember())).data.role, 'owner')
+  assert.equal((await owner.run((o) => o.list())).data.length, 1)
+  assert.equal((await owner.run((o) => o.getFullOrganization())).data.members.length, 1)
+  assert.equal((await owner.run((o) => o.setActive({ organizationId: null }))).data, null)
+  assert.equal(await active(), null)
+  assert.equal((await owner.run((o) => o.getOrganization())).data, null)
+  assert.equal((await owner.run((o) => o.setActive({ organizationId }))).data.id, organizationId)
+  const outsider = await organizationFixture('192.0.2.102')
+  await client.query('UPDATE "user" SET role = $1 WHERE id = $2', ['admin', outsider.id])
+  assert.equal((await outsider.call((a) => a.admin.listUsers({ query: { limit: 1 } }))).status, 200)
+  assert.equal((await outsider.run((o) => o.list())).data.length, 0)
+  assert.equal((await outsider.run((o) => o.setActive({ organizationId }))).status, 403)
+  assert.equal((await owner.run((o) => o.delete({ organizationId }))).status, 200)
+})
+
+test('only verified recipients can join and organization admins cannot administer the service', async () => {
+  const owner = await organizationFixture('192.0.2.103')
+  const guest = await organizationFixture('192.0.2.104')
+  const created = await owner.run((o) => o.create({ name: 'Group', slug: 'group-' + randomUUID() }))
+  assert.equal(created.status, 200)
+  const organizationId = created.data.id
+  const invite = await owner.run((o) =>
+    o.inviteMember({ organizationId, email: guest.email, role: 'member' }),
+  )
+  assert.equal(invite.status, 200)
+  const invitationId = invite.data.id
+  const accept = () => guest.run((o) => o.acceptInvitation({ invitationId }))
+  assert.equal((await accept()).status, 403)
+  await client.query('UPDATE "user" SET email_verified = true WHERE id = $1', [guest.id])
+  assert.equal((await guest.run((o) => o.listUserInvitations())).data[0].id, invitationId)
+  assert.equal(
+    (await guest.run((o) => o.getInvitation({ query: { id: invitationId } }))).data.organizationId,
+    organizationId,
+  )
+  const accepted = await accept()
+  assert.equal(accepted.status, 200)
+  const memberId = accepted.data.member.id
+  assert.equal((await owner.run((o) => o.listMembers({ query: { organizationId } }))).data.total, 2)
+  const permission = () =>
+    guest.run((o) => o.hasPermission({ organizationId, permissions: { member: ['update'] } }))
+  assert.equal((await permission()).data.success, false)
+  const grant = (o) => o.updateMemberRole({ memberId, organizationId, role: 'admin' })
+  assert.equal((await guest.run(grant)).status, 403)
+  assert.equal((await owner.run(grant)).data.role, 'admin')
+  assert.equal((await permission()).data.success, true)
+  assert.equal(
+    (await guest.run((o) => o.getActiveMemberRole({ query: { organizationId } }))).data.role,
+    'admin',
+  )
+  assert.equal((await guest.call((a) => a.admin.listUsers({ query: { limit: 1 } }))).status, 403)
+  assert.equal(
+    (await owner.run((o) => o.removeMember({ memberIdOrEmail: memberId, organizationId }))).status,
+    200,
+  )
+  assert.equal((await guest.run((o) => o.list())).data.length, 0)
+  assert.equal((await guest.run((o) => o.setActive({ organizationId }))).status, 403)
+})
+
+test('cancelled and rejected invitations do not confer membership and members can leave', async () => {
+  const owner = await organizationFixture('192.0.2.105')
+  const guest = await organizationFixture('192.0.2.106')
+  await client.query('UPDATE "user" SET email_verified = true WHERE id = $1', [guest.id])
+  const created = await owner.run((o) => o.create({ name: 'Example', slug: 'group-' + randomUUID() }))
+  const organizationId = created.data.id
+  const invite = async () => {
+    const result = await owner.run((o) =>
+      o.inviteMember({ organizationId, email: guest.email, role: 'member' }),
+    )
+    assert.equal(result.status, 200)
+    return { invitationId: result.data.id }
+  }
+  const cancelled = await invite()
+  assert.equal((await owner.run((o) => o.listInvitations({ query: { organizationId } }))).data.length, 1)
+  assert.equal((await owner.run((o) => o.cancelInvitation(cancelled))).data.status, 'canceled')
+  const rejected = await invite()
+  assert.equal((await guest.run((o) => o.rejectInvitation(rejected))).data.invitation.status, 'rejected')
+  for (const invitation of [cancelled, rejected]) {
+    assert.equal((await guest.run((o) => o.acceptInvitation(invitation))).status, 400)
+  }
+  assert.equal((await guest.run((o) => o.list())).data.length, 0)
+  const pending = await invite()
+  assert.equal((await guest.run((o) => o.acceptInvitation(pending))).status, 200)
+  assert.equal((await guest.run((o) => o.leave({ organizationId }))).data.organizationId, organizationId)
+  assert.equal((await guest.run((o) => o.list())).data.length, 0)
 })

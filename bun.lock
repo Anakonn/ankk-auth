@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@anakonn/ankk-auth",
+      "name": "@anakonn/ankk-auth-client",
       "dependencies": {
         "better-auth": "1.7.30",
       },

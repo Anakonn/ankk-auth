@@ -1,5 +1,5 @@
 import { createAuthClient } from 'better-auth/client'
-import { adminClient } from 'better-auth/client/plugins'
+import { adminClient, organizationClient } from 'better-auth/client/plugins'
 import { authBasePath } from './paths.js'
 
 export interface AnkkAuthOptions {
@@ -51,14 +51,21 @@ function responseCookies(headers: Headers): string[] {
 
 // Resolve the upstream shape when emitting declarations. No Better Auth server
 // types or server-side tokens belong in the installed browser client.
+type Role<T> = T extends (infer U)[] ? Role<U>[] : string extends T ? string : T
+// Expand invitation status into literal strings without importing the server type alias.
+type LiteralValues<T> = T extends string ? T & Record<never, never> : T
 type Public<T> = T extends (infer U)[]
   ? Public<U>[]
   : T extends object
     ? {
-        [K in keyof T as K extends 'token' | 'fetchOptions' ? never : K]: K extends
-          'data' | 'user' | 'users' | 'session' | 'sessions' | 'error'
-          ? Public<T[K]>
-          : T[K]
+        [K in keyof T as K extends 'token' | 'fetchOptions' ? never : K]: K extends 'status'
+          ? LiteralValues<T[K]>
+          : K extends 'role'
+            ? Role<T[K]>
+            : K extends
+                  'data' | 'user' | 'users' | 'session' | 'sessions' | 'error' | 'invitation' | 'invitations'
+              ? Public<T[K]>
+              : T[K]
       }
     : T
 
@@ -124,8 +131,8 @@ function checkHooks(options: unknown) {
 
 type WithHooks<I, T> = I & { fetchOptions?: Hooks<T> }
 type Action<I, R extends Result> = (input: WithHooks<I, R['data']>, hooks?: Hooks<R['data']>) => Promise<R>
-type ReadAction<R extends Result> = (
-  options?: WithHooks<{}, R['data']>,
+type ReadAction<R extends Result, I = {}> = (
+  options?: WithHooks<I, R['data']>,
   hooks?: Hooks<R['data']>,
 ) => Promise<R>
 
@@ -146,17 +153,17 @@ function withoutBody<R extends Result>(invoke: () => Promise<R>): ReadAction<Pub
 
 // Better Auth creates the plugin methods lazily. Apply the SDK's transport and
 // result policy once without duplicating its routes, request shapes or method list.
-function adminActions<T extends object>(admin: T) {
+function pluginActions<T extends object>(actions: T) {
   type Methods = {
     [K in keyof T]: T[K] extends (...args: infer A) => Promise<infer R extends Result>
       ? undefined extends A[0]
-        ? ReadAction<Public<R>>
+        ? ReadAction<Public<R>, Public<NonNullable<A[0]>>>
         : Action<Public<A[0]>, Public<R>>
       : T[K]
   }
   return new Proxy({} as Methods, {
     get(_, key) {
-      const invoke: unknown = Reflect.get(admin, key)
+      const invoke: unknown = Reflect.get(actions, key)
       if (typeof invoke !== 'function' || key === 'checkRolePermission') return invoke
       const run = action(({ fetchOptions: _, ...input }: { fetchOptions?: unknown }) => invoke(input))
       return (input = {}, hooks?: Hooks<unknown>) => run(input, hooks)
@@ -176,7 +183,7 @@ export function createAnkkAuthClient({
       ? transport
       : (transport?.fetch.bind(transport) ?? globalThis.fetch.bind(globalThis))
   const client = createAuthClient({
-    plugins: [adminClient({})],
+    plugins: [adminClient({}), organizationClient({})],
     baseURL: origin,
     basePath: authBasePath,
     fetchOptions: {
@@ -237,7 +244,8 @@ export function createAnkkAuthClient({
     return result
   })
   return {
-    admin: adminActions(client.admin),
+    admin: pluginActions(client.admin),
+    organization: pluginActions(client.organization),
     signIn: {
       email: action(({ email, password, rememberMe, callbackURL }: Email) =>
         client.signIn.email({ email, password, rememberMe, callbackURL }, { onSuccess: validateLogin }),

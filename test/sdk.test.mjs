@@ -235,6 +235,11 @@ test('public client limits operations and rejects per-call transport overrides b
     auth.admin.stopImpersonating({}, { customFetchImpl: async () => Response.json({}) }),
     /Unsupported authentication/,
   )
+  await assert.rejects(auth.organization.list({}, { baseURL: callbackURL }), TypeError)
+  assert.equal(
+    auth.organization.checkRolePermission({ role: 'member', permissions: { member: ['update'] } }),
+    false,
+  )
   assert.equal(auth.admin.checkRolePermission({ role: 'user', permissions: { user: ['list'] } }), false)
   assert.equal(auth.admin.checkRolePermission({ role: 'admin', permissions: { user: ['list'] } }), true)
   assert.equal(sent, false)

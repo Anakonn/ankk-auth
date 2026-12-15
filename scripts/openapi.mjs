@@ -66,13 +66,61 @@ const securitySchemes = {
     description: 'HTTPS에서 발급되는 세션 쿠키입니다. 로컬 HTTP에서는 ankk-auth.session_token을 사용합니다.',
   },
 }
+// Better Auth omits some Organization responses and reuses generic operation names.
+const org = { $ref: '#/components/schemas/Organization' }
+const member = { $ref: '#/components/schemas/Member' }
+const invitation = { $ref: '#/components/schemas/Invitation' }
+const nullable = (schema) => ({ anyOf: [schema, { type: 'null' }] })
+const array = (items) => ({ type: 'array', items })
+const object = (properties) => ({ type: 'object', properties, required: Object.keys(properties) })
+const orgResponses = {
+  create: ['조직 만들기', org],
+  update: ['조직 수정하기', org],
+  delete: ['조직 삭제하기', org],
+  'set-active': ['활성 조직 선택 또는 해제하기', nullable(org)],
+  'get-organization': ['조직 정보 조회하기', nullable(org)],
+  'get-full-organization': [
+    '조직과 멤버 및 초대 조회하기',
+    nullable({ allOf: [org, object({ members: array(member), invitations: array(invitation) })] }),
+  ],
+  list: ['내 조직 목록 조회하기', array(org)],
+  'invite-member': ['멤버 초대하기', invitation],
+  'cancel-invitation': ['초대 취소하기', invitation],
+  'accept-invitation': ['초대 수락하기', object({ invitation, member })],
+  'get-invitation': ['초대 조회하기', invitation],
+  'reject-invitation': ['초대 거절하기', object({ invitation, member: { type: 'null' } })],
+  'list-invitations': ['조직 초대 목록 조회하기', array(invitation)],
+  'get-active-member': ['현재 멤버 조회하기', member],
+  'check-slug': ['조직 주소 사용 가능 여부 확인하기', object({ status: { type: 'boolean' } })],
+  'remove-member': ['멤버 내보내기', object({ member })],
+  'update-member-role': ['조직 역할 변경하기', member],
+  leave: ['조직 탈퇴하기', member],
+  'list-user-invitations': ['내가 받은 초대 조회하기', array(invitation)],
+  'list-members': ['멤버 목록 조회하기', object({ members: array(member), total: { type: 'integer' } })],
+  'get-active-member-role': ['조직 내 역할 조회하기', object({ role: { type: 'string' } })],
+  'has-permission': [
+    '조직 권한 확인하기',
+    object({ success: { type: 'boolean' }, error: { type: ['string', 'null'] } }),
+  ],
+}
 for (const { path, method, schemaPath } of publicOperations) {
   const verb = method.toLowerCase()
   const operation = spec.paths[schemaPath]?.[verb]
   if (!operation) throw new Error('Undocumented route ' + path)
   if (operation.parameters) operation.parameters = operation.parameters.filter((p) => p.in !== 'path')
   const isAdmin = schemaPath.startsWith('/admin/')
-  operation.tags = [isAdmin ? 'Admin' : 'Better Auth']
+  const isOrganization = schemaPath.startsWith('/organization/')
+  operation.tags = [isAdmin ? 'Admin' : isOrganization ? 'Organization' : 'Better Auth']
+  if (isOrganization) {
+    const action = schemaPath.split('/').at(-1)
+    const [summary, schema] = orgResponses[action]
+    // An email filter is only valid for direct server calls, never over HTTP.
+    if (action === 'list-user-invitations') operation.parameters = []
+    operation.operationId ??= 'organization' + action.replace(/(^|-)(.)/g, (_, _prefix, c) => c.toUpperCase())
+    operation.summary = summary
+    operation.description ??= summary
+    operation.responses[200] = { description: summary, content: { 'application/json': { schema } } }
+  }
   if (isAdmin) operation.operationId ??= schemaPath.slice(7).replace(/-(.)/g, (_, c) => c.toUpperCase())
   const id = operation.operationId
   const success = operation.responses[200]
@@ -128,11 +176,18 @@ for (const { path, method, schemaPath } of publicOperations) {
     operation.description =
       '세션을 폐기하고 인증 쿠키를 삭제합니다. 서버에서 폐기를 확인하지 못하면 503을 반환합니다.'
   }
-  operation.security = isAdmin
-    ? [{ sessionCookie: [] }]
-    : optionalSession.includes(id)
-      ? [{ sessionCookie: [] }, {}]
-      : []
+  if (isOrganization && body) {
+    if (body.required?.length) operation.requestBody.required = true
+    if (schemaPath.endsWith('/create')) delete body.properties.userId
+    if (schemaPath.endsWith('/invite-member')) delete body.properties.teamId
+    if (schemaPath.endsWith('/has-permission')) body.properties.organizationId = { type: 'string' }
+  }
+  operation.security =
+    isAdmin || isOrganization
+      ? [{ sessionCookie: [] }]
+      : optionalSession.includes(id)
+        ? [{ sessionCookie: [] }, {}]
+        : []
   if (isAdmin) {
     if (id === 'stopImpersonating') {
       operation.description = '대리 로그인 세션을 종료하고 원래 관리자 세션으로 돌아갑니다.'
@@ -173,11 +228,15 @@ for (const { path, method, schemaPath } of publicOperations) {
       },
     }
   }
-  operation.summary = summaries[operation.operationId]
+  operation.summary ??= summaries[operation.operationId]
   paths[path] = { [verb]: operation }
 }
-const { User, Session } = spec.components.schemas
+const { User, Session, Organization, Member, Invitation } = spec.components.schemas
+Organization.properties.metadata = { type: ['object', 'string', 'null'] }
 for (const field of [
+  Organization.properties.logo,
+  Invitation.properties.role,
+  Session.properties.activeOrganizationId,
   User.properties.image,
   User.properties.role,
   User.properties.banReason,
@@ -187,7 +246,7 @@ for (const field of [
   Session.properties.userAgent,
 ])
   field.type = ['string', 'null']
-const components = { schemas: { User, Session }, securitySchemes }
+const components = { schemas: { User, Session, Organization, Member, Invitation }, securitySchemes }
 await mkdir('tmp', { recursive: true })
 await writeFile('tmp/auth.openapi.json', JSON.stringify({ openapi: spec.openapi, components, paths }))
 await mkdir('dist/assets/openapi', { recursive: true })
