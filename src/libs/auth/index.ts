@@ -15,6 +15,7 @@ export function createAuth(env: AuthEnv, pool: Pool) {
   return betterAuth({
     ...options,
     baseURL: env.AUTH_ORIGIN,
+    onAPIError: { errorURL: env.AUTH_ORIGIN + options.basePath + '/error' },
     ...keys,
     trustedOrigins: clientOrigins(env.CLIENT_ORIGINS),
     database: drizzleAdapter(db, { provider: 'pg', schema, transaction: true }),

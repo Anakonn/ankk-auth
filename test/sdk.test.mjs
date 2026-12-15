@@ -203,3 +203,92 @@ test('native client never retries credential submissions', async () => {
   await assert.rejects(client.signIn.email(credentials), /offline/)
   assert.equal(attempts, 1)
 })
+
+test('public client limits operations and rejects per-call transport overrides before sending', async () => {
+  let sent = false
+  const auth = createAnkkAuthClient({
+    baseURL,
+    ...serverOptions({ cookie: 'ankk-auth.session_token=test' }),
+    fetch: async () => {
+      sent = true
+      return Response.json(null)
+    },
+  })
+  assert.equal(auth.$fetch, undefined)
+  assert.equal(auth.listSessions, undefined)
+  assert.equal(auth.deleteUser, undefined)
+  assert.deepEqual(Object.keys(auth.signIn).sort(), ['email', 'social'])
+  await assert.rejects(
+    auth.getSession({ fetchOptions: { baseURL: callbackURL } }),
+    /Unsupported authentication/,
+  )
+  await assert.rejects(
+    auth.signIn.email(credentials, { customFetchImpl: async () => Response.json({}) }),
+    /Unsupported authentication/,
+  )
+  await assert.rejects(auth.signIn.social({ provider: 'other' }), /Unsupported provider/)
+  assert.equal(sent, false)
+})
+
+test('per-call hooks receive only the sanitized public result', async () => {
+  const { client } = mockClient(
+    Response.json({ user, token: 'synthetic' }),
+    Response.json({ user, session: { ...session, token: 'synthetic' } }),
+  )
+  let count = 0
+  const hooks = {
+    onSuccess({ data }) {
+      count++
+      assert.ok(!('token' in data))
+      if (data.session) assert.ok(!('token' in data.session))
+    },
+  }
+  await client((auth) => auth.signIn.email({ ...credentials, fetchOptions: hooks }))
+  await client((auth) => auth.getSession({}, hooks))
+  assert.equal(count, 2)
+})
+
+test('a user property does not bypass Google redirect validation', async () => {
+  const { client } = mockClient(
+    Response.json({ user: null, redirect: true, url: 'https://other.example.test/' }),
+  )
+  await assert.rejects(
+    client((auth) => auth.signIn.social({ provider: 'google' })),
+    /Invalid Google/,
+  )
+})
+
+test('session requires both records and a valid expiry date', async () => {
+  for (const body of [
+    { user },
+    { success: true },
+    [1],
+    { user, session: { ...session, expiresAt: 'unknown' } },
+  ]) {
+    const { client } = mockClient(Response.json(body))
+    await assert.rejects(
+      client((auth) => auth.getSession()),
+      /Invalid authentication/,
+    )
+  }
+})
+
+test('the SDK rejects incomplete sign-in and logout responses', async () => {
+  const { client } = mockClient(
+    Response.json({}),
+    Response.json({ success: false }),
+    Response.json({ user, redirect: true, url: callbackURL }),
+  )
+  await assert.rejects(
+    client((auth) => auth.signIn.email(credentials)),
+    /Invalid authentication/,
+  )
+  await assert.rejects(
+    client((auth) => auth.signOut()),
+    /Invalid logout/,
+  )
+  await assert.rejects(
+    client((auth) => auth.signIn.social({ provider: 'google', idToken: { token: 'synthetic' } })),
+    /Unexpected Google/,
+  )
+})

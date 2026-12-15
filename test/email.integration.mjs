@@ -8,9 +8,8 @@ import { Miniflare } from 'miniflare'
 import { Client } from 'pg'
 import { fixtureClient } from './client.mjs'
 
-const dbURL = process.env.DATABASE_URL
-const url = new URL(dbURL)
-assert.ok(url.hostname === '127.0.0.1' && url.username === 'ankk_auth_test')
+import { testDatabase } from './database.mjs'
+const dbURL = testDatabase()
 const baseURL = 'https://auth.ankk.dev'
 const allowed = 'https://client.example.test'
 const client = new Client({ connectionString: dbURL })
@@ -29,7 +28,7 @@ function worker(secrets) {
         config: {
           name: 'auth',
           manifest: { mainModule: 'worker.js', modules: { 'worker.js': { type: 'esm', contents } } },
-          compatibilityDate: '2026-12-15',
+          compatibilityDate: '2026-12-08',
           compatibilityFlags: ['nodejs_compat'],
           env: {
             ...Object.fromEntries(Object.entries(secrets).map(([k, value]) => [k, { type: 'text', value }])),
@@ -128,6 +127,7 @@ test('CORS preflight rejects untrusted origins, unsupported verbs and unknown op
   ]) {
     const rejected = await check(origin, verb, path)
     assert.equal(rejected.status, status)
+    if (status === 405) assert.equal(rejected.headers.get('allow'), 'POST, OPTIONS')
     assert.equal(rejected.headers.get('access-control-allow-origin'), null)
   }
 })
@@ -161,6 +161,7 @@ test('only the six registered Better Auth operations allow preflight and their d
     assert.equal(preflight.headers.get('access-control-allow-methods'), method)
     const wrong = await mf.dispatchFetch(base + route, { method: method === 'POST' ? 'GET' : 'POST' })
     assert.equal(wrong.status, 405, route)
+    assert.equal(wrong.headers.get('allow'), method + ', OPTIONS')
     if (method === 'POST') {
       const missing = await mf.dispatchFetch(base + route, { method })
       assert.equal(missing.status, 415, route)
@@ -272,8 +273,9 @@ test('changing the active signing key requires a new session even while the old 
 })
 
 test('auth macro exposes only a live session on an opt-in route', async () => {
+  const config = { ...bindings, POSTGRES: { connectionString: dbURL } }
   const fixture = new Elysia()
-    .use(betterAuth(async () => ({ ...bindings, POSTGRES: { connectionString: dbURL } })))
+    .use(betterAuth(async () => config))
     .get('/protected', { auth: true }, ({ user, session }) => ({ userId: user.id, owner: session.userId }))
   const auth = fixtureClient({
     baseURL,
@@ -296,6 +298,22 @@ test('auth macro exposes only a live session on an opt-in route', async () => {
   assert.deepEqual(await active.json(), { userId, owner: userId })
   assert.equal((await auth((client) => client.signOut(), signedIn)).status, 200)
   assert.equal((await read(signedIn)).status, 401)
+  const other = await auth((client) => client.signUp.email(credentials()))
+  await client.query("UPDATE session SET expires_at=now()-interval '1 second' WHERE user_id=$1", [
+    other.data.user.id,
+  ])
+  assert.equal((await read(requestWith(other))).status, 401)
+  config.POSTGRES = {
+    get connectionString() {
+      throw new Error('binding unavailable')
+    },
+  }
+  const unavailable = await read()
+  assert.equal(unavailable.status, 503)
+  assert.doesNotMatch(await unavailable.text(), /binding unavailable/)
+  config.POSTGRES = { connectionString: dbURL }
+  config.BETTER_AUTH_SECRETS = ''
+  assert.equal((await read()).status, 503)
 })
 
 test('OpenAPI and unselected Better Auth handlers stay off the public Worker', async () => {
@@ -308,4 +326,35 @@ test('OpenAPI and unselected Better Auth handlers stay off the public Worker', a
   ]) {
     assert.equal((await mf.dispatchFetch(baseURL + path)).status, 404, path)
   }
+})
+
+test('logout clears cookies but does not claim success when revocation fails', async () => {
+  const isolated = fixtureClient({
+    baseURL,
+    fetch(url, init) {
+      init.headers.set('origin', allowed)
+      init.headers.set('cf-connecting-ip', '192.0.2.58')
+      return mf.dispatchFetch(url, init)
+    },
+  })
+  const created = await isolated((auth) => auth.signUp.email(credentials()))
+  assert.equal(created.status, 200)
+  const signedIn = requestWith(created)
+  const current = await isolated((auth) => auth.getSession(), signedIn)
+  // Lock just the synthetic session; let other tests continue using the same cluster.
+  const id = current.data.session.id
+  assert.match(id, /^[a-zA-Z0-9_-]+$/)
+  await client.query(`CREATE FUNCTION fail_test_delete() RETURNS TRIGGER AS $$ BEGIN RAISE EXCEPTION 'simulated failure'; END $$ LANGUAGE plpgsql;
+    CREATE TRIGGER test_delete BEFORE DELETE ON session FOR EACH ROW WHEN (OLD.id = '${id}') EXECUTE FUNCTION fail_test_delete();`)
+  try {
+    const result = await isolated((auth) => auth.signOut(), signedIn)
+    assert.equal(result.status, 503)
+    assert.equal(result.error?.code, 'SESSION_REVOCATION_UNCONFIRMED')
+    assert.ok(result.setCookies.some((c) => c.includes('session_token=') && /max-age=0/i.test(c)))
+    assert.equal((await client.query('SELECT 1 FROM session WHERE id=$1', [id])).rowCount, 1)
+  } finally {
+    await client.query('DROP TRIGGER test_delete ON session; DROP FUNCTION fail_test_delete()')
+  }
+  assert.equal((await isolated((auth) => auth.signOut(), signedIn)).status, 200)
+  assert.equal((await isolated((auth) => auth.getSession(), signedIn)).data, null)
 })

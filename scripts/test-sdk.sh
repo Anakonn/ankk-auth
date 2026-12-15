@@ -21,9 +21,26 @@ const sdk = createAnkkAuthClient({
   baseURL: 'https://auth.example.test',
   fetch: {fetch: async () => Response.json(null)}
 })
+// The consumer has no ambient Node or Bun declarations.
+if (false) {
+  // @ts-expect-error Never expose authenticated low-level fetch.
+  void sdk.$fetch
+  // @ts-expect-error Not a public operation on this Worker.
+  void sdk.listSessions
+  // @ts-expect-error Per-call destinations are not configurable.
+  await sdk.getSession({ fetchOptions: { baseURL: 'https://other.example.test' } })
+  // @ts-expect-error Credentials are removed before the application sees the session.
+  void (null as unknown as AuthSession).session.token
+  const login = await sdk.signIn.email({email:'name@example.test',password:'synthetic'})
+  // @ts-expect-error No login token in the public result.
+  void login.data?.token
+}
 const result = await sdk.getSession()
 const session: AuthSession | null = result.data
 if (result.error || session !== null) throw Error('SDK contract mismatch')
 TS
-"$tsc" --ignoreConfig --types node,bun-types/sqlite --strict --noEmit --module nodenext --target es2022 check.ts
+cat >tsconfig.json <<'JSON'
+{"compilerOptions":{"strict":true,"types":[],"typeRoots":["./node_modules/@types"],"noEmit":true,"module":"nodenext","target":"es2022"},"files":["check.ts"]}
+JSON
+"$tsc" -p tsconfig.json
 node check.ts

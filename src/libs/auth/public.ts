@@ -19,3 +19,12 @@ export const publicOperations = [
 export function publicMethod(pathname: string) {
   return publicOperations.find(({ path }) => path === pathname)?.method
 }
+
+export const signOutPath = authBasePath + signOut.path
+
+export function methodNotAllowed(method: string) {
+  return Response.json(
+    { code: 'METHOD_NOT_ALLOWED' },
+    { status: 405, headers: { Allow: method + ', OPTIONS' } },
+  )
+}

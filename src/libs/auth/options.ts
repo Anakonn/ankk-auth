@@ -10,6 +10,13 @@ export const options = {
     encryptOAuthTokens: true,
     accountLinking: { disableImplicitLinking: true },
   },
+  // An ID token is used to verify identity during login only.
+  databaseHooks: {
+    account: {
+      create: { before: async (account) => ({ data: { ...account, idToken: null } }) },
+      update: { before: async (patch) => ({ data: { ...patch, idToken: null } }) },
+    },
+  },
   session: { cookieCache: { enabled: false } },
   rateLimit: { enabled: true, storage: 'database' },
   advanced: {

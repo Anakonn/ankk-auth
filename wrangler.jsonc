@@ -3,7 +3,7 @@
   "name": "ankk-auth-local",
   "main": "dist/worker.js",
   "build": { "command": "bun build.ts", "watch_dir": "src" },
-  "compatibility_date": "2026-12-15",
+  "compatibility_date": "2026-12-08",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
@@ -16,7 +16,6 @@
         {
           "binding": "POSTGRES",
           "id": "local",
-          "localConnectionString": "postgresql://localhost:5432/ankk_auth_local",
         },
       ],
     },

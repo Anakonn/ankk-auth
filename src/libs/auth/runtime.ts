@@ -30,7 +30,7 @@ export function withAuth<A>(operation: (auth: Auth) => Promise<A>) {
     const env = yield* AuthRuntime
     if (!isConfigured(env)) return yield* new Unavailable()
     return yield* Effect.acquireUseRelease(
-      Effect.sync(() => createPool(env.POSTGRES)),
+      Effect.try({ try: () => createPool(env.POSTGRES), catch: () => new Unavailable() }),
       (pool) => call(() => operation(createAuth(env, pool))),
       (pool) => call(() => pool.end()),
     )

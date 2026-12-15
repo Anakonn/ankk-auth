@@ -39,9 +39,9 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "preview:dry-run": "wrangler deploy --env preview --dry-run --outdir tmp/preview",
-    "test": "bun run typecheck && bun run build:sdk && bun run preview:dry-run && node --test test/*.test.mjs && bun run openapi",
-    "test:postgres": "bash scripts/test-postgres.sh test/*.integration.mjs",
-    "test:ci": "bun run test && bun run check:effect && bun run test:postgres && bun run test:sdk",
+    "test": "bun run typecheck && bun run build:sdk && bun run preview:dry-run && bun run openapi && node --test test/*.test.mjs",
+    "test:postgres": "bun run build:sdk && bun run preview:dry-run && bash scripts/test-postgres.sh test/*.integration.mjs",
+    "test:ci": "bun run test && bun run check:effect && bash scripts/test-postgres.sh test/*.integration.mjs && bun run test:sdk",
     "test:sdk": "bash scripts/test-sdk.sh",
     "openapi": "node scripts/openapi.mjs"
   },

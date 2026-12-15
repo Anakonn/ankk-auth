@@ -1,3 +1,4 @@
+import { testDatabase } from './database.mjs'
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import test from 'node:test'
@@ -15,35 +16,22 @@ const clientId = 'synthetic.apps.googleusercontent.com'
 const clientSecret = randomUUID()
 const email = 'google@example.test'
 
-function testDatabase() {
-  // Match the disposable cluster created by scripts/test-postgres.sh, including
-  // its generated password format. Reject URL parameters that could reroute pg.
-  const url = process.env.DATABASE_URL
-  const match = /^postgresql:\/\/ankk_auth_test:[a-f0-9]{48}@127\.0\.0\.1:(\d{4,5})\/postgres$/.exec(
-    url ?? '',
-  )
-  const port = Number(match?.[1])
-  if (!match || port < 1024 || port > 65535 || port === 5432) {
-    throw new Error('Run via bash scripts/test-postgres.sh test/google.integration.mjs')
-  }
-  return url
-}
-
 function googleMock() {
   const accessToken = randomUUID()
+  const refreshToken = randomUUID()
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const key = { ...publicKey.export({ format: 'jwk' }), alg: 'RS256', use: 'sig', kid: randomUUID() }
   const calls = []
   const codes = new Map()
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
 
-  function idToken(corrupt = false) {
+  function idToken(corrupt = false, sub = '123456789012345678901') {
     const iat = Math.floor(Date.now() / 1000)
     const header = encode({ alg: key.alg, kid: key.kid, typ: 'JWT' })
     const payload = encode({
       iss: 'https://accounts.google.com',
       aud: clientId,
-      sub: '123456789012345678901',
+      sub,
       iat,
       exp: iat + 300,
       email,
@@ -79,6 +67,7 @@ function googleMock() {
         calls.push('exchange')
         return Response.json({
           access_token: accessToken,
+          refresh_token: refreshToken,
           token_type: 'Bearer',
           expires_in: 300,
           id_token: idToken(),
@@ -90,7 +79,7 @@ function googleMock() {
     return Response.json({ error: 'invalid_request' }, { status: 400 })
   }
 
-  return { calls, codes, idToken, outboundService, accessToken }
+  return { calls, codes, idToken, outboundService, accessToken, refreshToken }
 }
 
 function cookiePair(cookies, name) {
@@ -125,7 +114,7 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
     convertV4MiniflareOptions({
       scriptPath: 'tmp/preview/worker.js',
       modules: true,
-      compatibilityDate: '2026-12-15',
+      compatibilityDate: '2026-12-08',
       compatibilityFlags: ['nodejs_compat'],
       cf: false,
       log: new NoOpLog(),
@@ -138,18 +127,21 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
     await mf.dispose()
     assert.ok(!google.calls.includes('blocked'), 'unexpected outbound request or invalid token exchange')
   })
-  // Separate the browser and ID-token clients under the real per-IP rate limit.
-  const client = fixtureClient({
-    baseURL: origin,
-    fetch(url, init) {
-      init.headers.set('cf-connecting-ip', '192.0.2.41')
-      return mf.dispatchFetch(url, init)
-    },
-  })
+  // Isolate the synthetic clients without disabling the per-IP rate limit.
+  const browser = (ip) =>
+    fixtureClient({
+      baseURL: origin,
+      fetch(url, init) {
+        init.headers.set('cf-connecting-ip', ip)
+        return mf.dispatchFetch(url, init)
+      },
+    })
 
-  async function start() {
+  const client = browser('192.0.2.41')
+
+  async function start(ip = '192.0.2.41') {
     const request = new Request(origin, { headers: { origin } })
-    const result = await client(
+    const result = await browser(ip)(
       (auth) =>
         auth.signIn.social({
           provider: 'google',
@@ -173,19 +165,19 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
     assert.ok(challenge && params.get('state'))
     const code = randomUUID()
     google.codes.set(code, challenge)
-    return { state: params.get('state'), cookie: cookiePair(result.setCookies, 'state'), code }
+    return { ip, state: params.get('state'), cookie: cookiePair(result.setCookies, 'state'), code }
   }
 
-  function complete({ state, cookie, code, error }) {
+  function complete({ ip, state, cookie, code, error }) {
     const params = new URLSearchParams(error ? { state, error } : { state, code })
     return mf.dispatchFetch(callback + '?' + params, {
       redirect: 'manual',
-      headers: { cookie, 'cf-connecting-ip': '192.0.2.41' },
+      headers: { cookie, 'cf-connecting-ip': ip },
     })
   }
 
-  async function checkSession(response) {
-    const cookie = cookiePair(response.headers.getSetCookie(), 'session_token')
+  async function checkSession(cookies) {
+    const cookie = cookiePair(cookies, 'session_token')
     const request = new Request(origin, { headers: { cookie } })
     const result = await client((auth) => auth.getSession(), { request })
     assert.equal(result.status, 200)
@@ -193,6 +185,19 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
     assert.ok(result.data?.user.email === email && result.data.user.emailVerified)
     assert.ok(result.data.session.userId === result.data.user.id)
   }
+
+  await t.test('a missing OAuth state ends at a safe local error page', async () => {
+    const response = await mf.dispatchFetch(callback, { redirect: 'manual' })
+    assert.equal(response.status, 302)
+    const target = new URL(response.headers.get('location'))
+    assert.equal(target.origin, origin)
+    assert.equal(target.pathname, '/v1/auth/error')
+    target.searchParams.set('error_description', 'test-marker')
+    const page = await mf.dispatchFetch(target.href, { redirect: 'manual' })
+    assert.equal(page.status, 400)
+    assert.match(page.headers.get('cache-control'), /no-store/)
+    assert.doesNotMatch(await page.text(), /test-marker/)
+  })
 
   await t.test('mismatched browser state and denied consent never exchange a code', async () => {
     const first = await start()
@@ -205,6 +210,25 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
     assert.deepEqual(google.calls, [])
   })
 
+  await t.test('an expired OAuth state never reaches the token exchange', async () => {
+    const flow = await start('192.0.2.43')
+    const pool = new Pool({ connectionString: database })
+    try {
+      const changed = await pool.query(
+        `
+        UPDATE verification SET expires_at=now()-interval '1 minute',
+          value=jsonb_set(value::jsonb,'{expiresAt}','0')::text
+        WHERE value::jsonb->>'oauthState'=$1`,
+        [flow.state],
+      )
+      assert.equal(changed.rowCount, 1)
+    } finally {
+      await pool.end()
+    }
+    assertRejected(await complete(flow), 'state_mismatch')
+    assert.deepEqual(google.calls, [])
+  })
+
   await t.test(
     'PKCE callback establishes a session and rejects replay with the original cookie',
     async () => {
@@ -213,7 +237,7 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
       const response = await complete(flow)
       assert.equal(response.status, 302)
       assert.ok(response.headers.get('location') === successURL, 'expected successful callback redirect')
-      await checkSession(response)
+      await checkSession(response.headers.getSetCookie())
       assertRejected(await complete(flow), 'state_mismatch')
       assert.deepEqual(google.calls.slice(before), ['exchange'])
     },
@@ -223,12 +247,12 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
     const pool = new Pool({ connectionString: database })
     try {
       const result = await pool.query(
-        'SELECT a.access_token FROM account a JOIN "user" u ON a.user_id=u.id WHERE u.email=$1 AND a.provider_id=$2',
+        'SELECT a.access_token, a.refresh_token, a.id_token IS NULL AS discarded FROM account a JOIN "user" u ON a.user_id=u.id WHERE u.email=$1 AND a.provider_id=$2',
         [email, 'google'],
       )
       assert.equal(result.rowCount, 1)
-      const data = result.rows[0].access_token
-      assert.ok(data?.startsWith('$ba$1$'))
+      assert.equal(result.rows[0].discarded, true)
+
       const rotated = createAuth(
         {
           ...bindings,
@@ -237,7 +261,13 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
         pool,
       )
       const { secretConfig } = await rotated.$context
-      assert.ok((await symmetricDecrypt({ key: secretConfig, data })) === google.accessToken)
+      for (const [data, plain] of [
+        [result.rows[0].access_token, google.accessToken],
+        [result.rows[0].refresh_token, google.refreshToken],
+      ]) {
+        assert.ok(data?.startsWith('$ba$1$'))
+        assert.ok((await symmetricDecrypt({ key: secretConfig, data })) === plain)
+      }
     } finally {
       await pool.end()
     }
@@ -246,19 +276,52 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
   // Better Auth verifies client-submitted ID tokens via JWKS on sign-in/social.
   await t.test('Google ID token sign-in verifies RS256 signatures against the mock JWKS', async () => {
     const before = google.calls.length
-    const submit = (token) =>
-      mf.dispatchFetch(origin + '/v1/auth/sign-in/social', {
-        method: 'POST',
-        redirect: 'manual',
-        headers: { origin, 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.42' },
-        body: JSON.stringify({ provider: 'google', idToken: { token } }),
-      })
+    const direct = fixtureClient({
+      baseURL: origin,
+      fetch(url, init) {
+        init.headers.set('cf-connecting-ip', '192.0.2.42')
+        init.headers.set('origin', origin)
+        return mf.dispatchFetch(url, init)
+      },
+    })
+    const submit = (token) => direct((auth) => auth.signIn.social({ provider: 'google', idToken: { token } }))
     const invalid = await submit(google.idToken(true))
     assert.equal(invalid.status, 401)
-    assert.ok(!invalid.headers.getSetCookie().some((line) => line.includes('ankk-auth.session_token=')))
+    assert.ok(!invalid.setCookies.some((line) => line.includes('ankk-auth.session_token=')))
     const valid = await submit(google.idToken())
     assert.equal(valid.status, 200)
-    await checkSession(valid)
+    assert.ok(valid.data?.user.email === email && !('token' in valid.data))
+    await checkSession(valid.setCookies)
+    const pool = new Pool({ connectionString: database })
+    try {
+      const { rows } = await pool.query(
+        "SELECT id_token IS NULL AS discarded FROM account WHERE provider_id='google'",
+      )
+      assert.deepEqual(rows, [{ discarded: true }])
+    } finally {
+      await pool.end()
+    }
     assert.deepEqual(google.calls.slice(before), ['jwks', 'jwks'])
+  })
+
+  await t.test('another Google subject cannot claim a user by matching their verified email', async () => {
+    const signIn = browser('192.0.2.44')
+    const result = await signIn(
+      (auth) =>
+        auth.signIn.social({
+          provider: 'google',
+          idToken: { token: google.idToken(false, '123456789012345678902') },
+        }),
+      { request: new Request(origin, { headers: { origin } }) },
+    )
+    assert.equal(result.status, 401)
+    assert.ok(!result.setCookies.some((line) => line.includes('ankk-auth.session_token=')))
+    const pool = new Pool({ connectionString: database })
+    try {
+      const { rowCount } = await pool.query("SELECT 1 FROM account WHERE provider_id='google'")
+      assert.equal(rowCount, 1)
+    } finally {
+      await pool.end()
+    }
   })
 })

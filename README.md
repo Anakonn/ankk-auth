@@ -11,7 +11,7 @@ Better Auth가 Google 및 이메일·비밀번호 인증을 처리한다. Elysia
 | 프리뷰 | `https://auth.ankk.dev` | `https://auth.ankk.dev/v1/auth/callback/google` |
 | 운영 예정 | `https://auth.ankk.app` | 별도 구성 예정 |
 
-주소는 환경 설정으로 고정한다. Google에 등록하는 리디렉션 URI는 인증 서버 주소다. 로그인 후 돌아갈 앱 주소는 별도로 지정한다. `CLIENT_ORIGINS`는 허용할 브라우저 앱의 정확한 origin을 쉼표로 구분한 값이다. 기본값은 비어 있어 인증 서버와 같은 origin만 허용한다. 프리뷰와 운영의 쿠키, DB, 키를 공유하지 않는다.
+주소는 환경 설정으로 고정한다. Google에 등록하는 리디렉션 URI는 인증 서버 주소다. 로그인 후 돌아갈 앱 주소는 별도로 지정한다. `CLIENT_ORIGINS`는 허용할 브라우저 앱의 정확한 origin을 쉼표로 구분한 값이다. 기본값은 비어 있어 인증 서버와 같은 origin만 허용한다. 앱 주소에는 경로나 와일드카드를 넣지 않는다. HTTPS를 사용하고 로컬 루프백에서만 HTTP를 허용한다. 프리뷰와 운영의 쿠키, DB, 키를 공유하지 않는다.
 
 ## HTTP API
 
@@ -25,13 +25,17 @@ Better Auth가 Google 및 이메일·비밀번호 인증을 처리한다. Elysia
 | GET | `/v1/auth/get-session` | 세션 조회 및 유효 기간 갱신. 로그아웃 상태는 `null` |
 | POST | `/v1/auth/sign-out` | 현재 세션 폐기 |
 
-POST는 JSON을 사용한다. 브라우저의 Origin 검사를 유지한다. 로그인에는 HTTP 전용 쿠키를 사용하며 세션 캐시를 사용하지 않는다. 이메일 가입 시 소유권 확인 메일은 발송하지 않는다. 앱은 인증된 이메일이 필요한 작업에서 `emailVerified`를 확인해야 한다. 이메일 주소가 같아도 Google 계정을 자동으로 연결하지 않는다.
+POST는 JSON을 사용한다. 브라우저의 Origin 검사를 유지한다. 로그인에는 HTTP 전용 쿠키를 사용하며 세션 캐시를 사용하지 않는다. 지원하지 않는 메서드는 405 응답과 함께 `Allow` 헤더로 허용 메서드를 안내한다. 이메일 가입 시 소유권 확인 메일은 발송하지 않는다. 앱은 인증된 이메일이 필요한 작업에서 `emailVerified`를 확인해야 한다. 이메일 주소가 같아도 Google 계정을 자동으로 연결하지 않는다.
+
+Google ID 토큰은 로그인 검증에만 쓴다. 계정 생성·갱신 시 DB에 ID 토큰을 남기지 않고 액세스·갱신 토큰은 암호화한다. OAuth 오류를 앱으로 돌려보낼 수 없으면 `/v1/auth/error`에서 오류의 세부 정보를 노출하지 않고 안내한다.
+
+로그아웃은 쿠키 삭제 후 기존 자격 증명으로 세션이 남았는지 확인한다. 세션이 남았거나 확인할 수 없으면 `503 SESSION_REVOCATION_UNCONFIRMED`를 반환한다. 앱은 오류 응답의 쿠키 삭제 헤더도 전달하고, 서버 세션이 폐기됐다고 표시하지 않는다.
 
 `bun run openapi`는 공개 경로만 담은 명세를 `tmp/openapi.json`에 생성한다. 생성 과정에서 실제 DB나 Google 계정에 연결하지 않는다.
 
 ## SDK
 
-`@anakonn/ankk-auth`는 [Better Auth 공식 클라이언트](https://www.better-auth.com/docs/concepts/client)를 구성한다. 인증 메서드와 타입은 Better Auth에서 가져온다. 기존 실험용 메서드 대신 이메일은 `auth.signUp.email`과 `auth.signIn.email`, Google은 `auth.signIn.social`로 호출한다.
+`@anakonn/ankk-auth`는 [Better Auth 공식 클라이언트](https://www.better-auth.com/docs/concepts/client)를 구성한다. 인증 메서드와 타입은 Better Auth에서 가져온다. 이메일 가입·로그인은 `auth.signUp.email`과 `auth.signIn.email`, Google은 `auth.signIn.social`, 세션 조회와 로그아웃은 `auth.getSession`과 `auth.signOut`으로 호출한다. 이 다섯 메서드만 공개한다. 전송 대상과 방식은 클라이언트를 만들 때 고정한다. 호출별 옵션으로는 `onSuccess`만 허용한다.
 
 ```ts
 import { createAnkkAuthClient } from '@anakonn/ankk-auth'
@@ -52,16 +56,17 @@ const auth = createAnkkAuthClient({ baseURL, fetch: binding, request, responseHe
 const { data, error } = await auth.getSession()
 ```
 
-서버 응답에 `responseHeaders`의 Set-Cookie 항목을 각각 전달한다. 인증 쿠키는 호스트 전용이다. Google 콜백은 인증 서버 호스트로 돌아오므로 다른 호스트의 프록시 흐름과 섞지 않는다. SDK는 성공 응답에서 토큰을 제거한다. Better Auth 기본 타입에 토큰이 있어도 앱에서 사용하지 않는다. 인증 응답 전체를 기록하거나 브라우저로 전달하지 않는다.
+서버 응답에 `responseHeaders`의 Set-Cookie 항목을 각각 전달한다. 인증 쿠키는 호스트 전용이다. Google 콜백은 인증 서버 호스트로 돌아오므로 다른 호스트의 프록시 흐름과 섞지 않는다. SDK가 전달하는 쿠키는 인증 서비스의 쿠키로 제한한다. SDK의 성공 결과와 콜백 데이터, 공개 반환 타입에서 세션 토큰을 제외한다. 인증 응답 전체를 기록하거나 브라우저로 전달하지 않는다.
 
 ## 개발과 검사
 
-Bun 1.4.5와 PostgreSQL 서버 도구가 필요하다. Wrangler, Node 테스트 실행기와 진단 스크립트에는 Node.js 24를 사용한다. 개발용 DB를 따로 만들고 `wrangler.jsonc`의 로컬 Hyperdrive 연결 또는 `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_POSTGRES`로 지정한다. 로컬 인증값은 Git이 무시하는 `.dev.vars.local`에 설정한다.
+Bun 1.4.5와 PostgreSQL 서버 도구가 필요하다. Wrangler, Node 테스트 실행기와 진단 스크립트에는 Node.js 24를 사용한다. 개발용 DB를 따로 만들고 로컬 셸의 `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_POSTGRES`에 해당 연결 문자열을 지정한다. 로컬 인증값은 Git이 무시하는 `.dev.vars.local`에 설정한다.
 
 - `BETTER_AUTH_SECRETS`는 `버전:키` 쌍을 쉼표로 구분한 한 개의 Worker 시크릿이다. 각 키는 32바이트 이상의 난수로 생성해 Base64나 hex로 인코딩한다.
 - `GOOGLE_CLIENT_ID`와 `GOOGLE_CLIENT_SECRET`은 해당 환경의 Google 웹 클라이언트 값이다.
 - `POSTGRES`는 앱 권한으로 연결하는 Hyperdrive 바인딩이다. `DATABASE_URL`은 마이그레이션 명령 전용이다.
 - 프리뷰에는 위 세 인증값을 일반 Worker 시크릿으로 등록한다. `wrangler.jsonc`의 `secrets.required`에는 이름만 선언한다. Infisical의 `ankk-auth` 프로젝트는 백업용이며 빌드와 요청 처리 중에는 조회하지 않는다.
+- `.infisical.yaml`에는 CLI 연결 정보만 둔다. 기본 환경은 `dev`다. 프리뷰 백업은 `staging` 환경의 루트에 있는 세 인증값과 `DATABASE_APP_URL`, `DATABASE_URL` 두 연결 문자열이다. 개발 환경에 남아 있는 이전 백업을 로컬 DB 설정으로 사용하지 않는다.
 
 ```sh
 bun install --frozen-lockfile
@@ -71,7 +76,7 @@ bun run check:effect  # Effect 진단 및 진단기 검증
 bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사, 패키지 설치 검사
 ```
 
-통합 검사는 별도 로컬 PostgreSQL을 생성하고 종료 시 제거한다. 실제 번들을 workerd에서 실행하며 Google 응답만 모의로 처리한다. 실행 계정은 initdb를 사용할 수 있는 일반 사용자여야 한다.
+통합 검사만 돌리는 `bun run test:postgres`도 SDK와 Worker를 먼저 빌드한다. 검사용 PostgreSQL은 로컬에서 매번 생성하고 종료 시 제거한다. 실제 번들을 workerd에서 실행하며 Google 응답만 모의로 처리한다. 실행 계정은 initdb를 사용할 수 있는 일반 사용자여야 한다. 패키지 검사는 배포 대상 파일 목록을 확인하고 Node.js와 Bun의 전역 타입을 불러오지 않는 별도 프로젝트에서 SDK를 설치해 타입 검사와 호출 검사를 수행한다.
 
 ## 인증 키 교체
 
@@ -97,7 +102,7 @@ bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사, 패키지 �
 - `src/libs/auth/runtime.ts`는 Effect로 요청별 DB 연결 수명을 관리한다. `src/client.ts`에서 앱용 클라이언트를 설정한다.
 - Worker 진입 파일은 `dist/worker.js`다. SDK 패키지에는 `dist/sdk/`의 클라이언트와 타입만 담는다.
 
-Cloudflare Workers Builds의 프리뷰 빌드 명령은 `bun run test`, 배포 명령은 `bun run wrangler deploy --env preview --message "$WORKERS_CI_COMMIT_SHA"`로 설정한다. 자동 배포 전에 세 시크릿 등록과 Bun 버전을 확인한다. 운영 배포와 SDK 게시는 별도 승인 대상이다.
+Cloudflare Workers Builds의 프리뷰 빌드 명령은 `bun run test`, 배포 명령은 `bun run wrangler deploy --env preview --message "$WORKERS_CI_COMMIT_SHA"`로 설정한다. 기존 배포 설정을 전환할 때는 Workers Builds의 명령과 Bun 버전, 일반 Worker 시크릿 세 개의 등록 상태를 푸시 전에 확인한다. Worker 호환 날짜는 로컬 테스트용 workerd에서 지원하는 날짜에 맞춘다. 운영 배포와 SDK 게시는 별도 승인 대상이다.
 
 ## 이전 프리뷰 로그인 검증 기록
 
