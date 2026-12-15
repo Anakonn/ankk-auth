@@ -29,7 +29,7 @@
     "access": "restricted"
   },
   "scripts": {
-    "dev": "wrangler dev --env local",
+    "dev": "infisical run --env=dev -- env -u DATABASE_URL wrangler dev --env local --local --log-level warn",
     "typegen": "bun scripts/openapi.mjs && wrangler types tmp/worker-configuration.d.ts --env-interface WorkerEnv --env preview",
     "typecheck": "bun run typegen && tsc --noEmit",
     "check:effect": "bun run typegen && tsc -p test/tsconfig.effect-probe.json && effect-tsgo tsc -p tsconfig.effect.json --pretty false && node scripts/check-effect.mjs",

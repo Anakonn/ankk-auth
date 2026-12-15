@@ -66,17 +66,19 @@ const { data, error } = await auth.getSession()
 
 ## 개발과 검사
 
-Bun 1.4.5와 PostgreSQL 서버 도구가 필요하다. Wrangler, Node 테스트 실행기와 진단 스크립트에는 Node.js 24를 사용한다. 개발용 DB를 따로 만들고 로컬 셸의 `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_POSTGRES`에 해당 연결 문자열을 지정한다. 로컬 인증값은 Git이 무시하는 `.dev.vars.local`에 설정한다.
+Bun 1.4.5와 PostgreSQL 서버 도구가 필요하다. Wrangler, Node 테스트 실행기와 진단 스크립트에는 Node.js 24를 사용한다.
+
+로컬 PostgreSQL을 시작하고 Infisical CLI에 로그인한 뒤 `bun run dev`를 실행한다. 인증값과 DB 주소는 모두 Infisical의 `dev`에서 읽는다. 로컬 설정 파일은 필요 없다. Google 로그인에는 위 표의 로컬 리디렉션 URI를 등록한 개발용 OAuth 클라이언트가 필요하다.
 
 - `BETTER_AUTH_SECRETS`는 `버전:키` 쌍을 쉼표로 구분한 한 개의 Worker 시크릿이다. 각 키는 32바이트 이상의 난수로 생성해 Base64나 hex로 인코딩한다.
 - `GOOGLE_CLIENT_ID`와 `GOOGLE_CLIENT_SECRET`은 해당 환경의 Google 웹 클라이언트 값이다.
-- `POSTGRES`는 앱 권한으로 연결하는 Hyperdrive 바인딩이다. `DATABASE_URL`은 마이그레이션 명령 전용이다.
-- 프리뷰에는 위 세 인증값을 일반 Worker 시크릿으로 등록한다. `wrangler.jsonc`의 `secrets.required`에는 이름만 선언한다. Infisical의 `ankk-auth` 프로젝트는 백업용이며 빌드와 요청 처리 중에는 조회하지 않는다.
-- `.infisical.yaml`에는 CLI 연결 정보만 둔다. 기본 환경은 `dev`다. 프리뷰 백업은 `staging` 환경의 루트에 있는 세 인증값과 `DATABASE_APP_URL`, `DATABASE_URL` 두 연결 문자열이다. 개발 환경에 남아 있는 이전 백업을 로컬 DB 설정으로 사용하지 않는다.
+- 로컬 `POSTGRES` 바인딩의 `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_POSTGRES`는 Infisical에서 `DATABASE_APP_URL`을 참조한다. `DATABASE_URL`은 마이그레이션 전용이며 개발 서버에는 전달하지 않는다.
+- 프리뷰에는 위 세 인증값을 일반 Worker 시크릿으로 등록한다. `wrangler.jsonc`의 `secrets.required`에는 이름만 선언한다. Infisical은 로컬 개발과 백업에 사용한다. 자동 검사, 배포 빌드, Worker의 요청 처리에는 Infisical 연결이 필요 없다.
+- `.infisical.yaml`에는 CLI 연결 정보만 둔다. 기본 환경은 `dev`다. 프리뷰 백업은 `staging` 환경의 루트에 있는 세 인증값과 `DATABASE_APP_URL`, `DATABASE_URL` 두 연결 문자열이다.
 
 ```sh
 bun install --frozen-lockfile
-bun run dev
+bun run dev           # Infisical dev로 로컬 Worker 실행
 bun run test          # 타입, SDK, 프리뷰 번들, 명세
 bun run check:effect  # Effect 진단 및 진단기 검증
 bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사, 패키지 설치 검사
