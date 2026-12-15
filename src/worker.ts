@@ -35,18 +35,6 @@ export default {
   async fetch(request) {
     try {
       const { env } = await import('cloudflare:workers')
-      // Short-lived preview probe, removed once the Cloudflare handshake is verified.
-      if (
-        new URL(request.url).pathname === '/v1/health' &&
-        request.method === 'GET' &&
-        request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
-      ) {
-        const [client, server] = Object.values(new WebSocketPair())
-        server.accept()
-        server.send('ready')
-        server.close(1000)
-        return new Response(null, { status: 101, webSocket: client })
-      }
       const result = await app.handle(request)
       const headers = new Headers(result.headers)
       headers.set('Cache-Control', 'no-store')
