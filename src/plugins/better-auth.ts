@@ -29,6 +29,12 @@ export function betterAuth(loadEnv: () => Promise<AuthEnv>) {
         return Response.json({ code: 'JSON_REQUIRED' }, { status: 415 })
       return withRequestAuth(async (auth) => {
         const response = await auth.handler(request)
+        // The admin middleware can return a bare 401 with no JSON body.
+        if (response.status === 401 && !response.body)
+          return Response.json(
+            { code: 'UNAUTHORIZED', message: 'Unauthorized' },
+            { status: 401, headers: response.headers },
+          )
         if (path !== signOutPath || !response.ok) return response
 
         // Better Auth can clear the cookie even when the database deletion failed.

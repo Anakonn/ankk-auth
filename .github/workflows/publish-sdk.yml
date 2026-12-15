@@ -59,7 +59,7 @@ jobs:
           archive=${archives[0]}
           integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
           version=$(node -p 'require("./package.json").version')
-          package="@anakonn/ankk-auth@$version"
+          package="@anakonn/ankk-auth-client@$version"
           registry=https://npm.pkg.github.com
           if remote=$(npm view "$package" dist.integrity --registry "$registry" 2>"$RUNNER_TEMP/lookup.log"); then
             [[ "$remote" == "$integrity" ]] || { echo 'Published archive differs.' >&2; exit 1; }
@@ -76,9 +76,9 @@ jobs:
           node --input-type=module - "$version" "$integrity" <<'JS'
           import assert from 'node:assert/strict'
           import { readFileSync } from 'node:fs'
-          import { createAnkkAuthClient } from '@anakonn/ankk-auth'
+          import { createAnkkAuthClient } from '@anakonn/ankk-auth-client'
           const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
-          const sdk = lock.packages['node_modules/@anakonn/ankk-auth']
+          const sdk = lock.packages['node_modules/@anakonn/ankk-auth-client']
           assert.equal(sdk.version, process.argv[2])
           assert.equal(sdk.integrity, process.argv[3])
           const client = createAnkkAuthClient({

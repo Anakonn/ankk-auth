@@ -227,7 +227,41 @@ test('public client limits operations and rejects per-call transport overrides b
     /Unsupported authentication/,
   )
   await assert.rejects(auth.signIn.social({ provider: 'other' }), /Unsupported provider/)
+  await assert.rejects(
+    auth.admin.listUsers({ query: {}, fetchOptions: { baseURL: callbackURL } }),
+    /Unsupported authentication/,
+  )
+  await assert.rejects(
+    auth.admin.stopImpersonating({}, { customFetchImpl: async () => Response.json({}) }),
+    /Unsupported authentication/,
+  )
+  await assert.rejects(auth.organization.list({}, { baseURL: callbackURL }), TypeError)
+  assert.equal(
+    auth.organization.checkRolePermission({ role: 'member', permissions: { member: ['update'] } }),
+    false,
+  )
+  assert.equal(auth.admin.checkRolePermission({ role: 'user', permissions: { user: ['list'] } }), false)
+  assert.equal(auth.admin.checkRolePermission({ role: 'admin', permissions: { user: ['list'] } }), true)
   assert.equal(sent, false)
+})
+
+test('admin session list and callbacks omit every session token', async () => {
+  const { client } = mockClient(Response.json({ sessions: [{ ...session, token: 'synthetic' }] }))
+  let called = false
+  const result = await client((auth) =>
+    auth.admin.listUserSessions(
+      { userId: user.id },
+      {
+        onSuccess({ data }) {
+          called = true
+          assert.ok(!('token' in data.sessions[0]))
+        },
+      },
+    ),
+  )
+  assert.ok(called)
+  assert.equal(result.data.sessions[0].id, session.id)
+  assert.ok(!('token' in result.data.sessions[0]))
 })
 
 test('per-call hooks receive only the sanitized public result', async () => {

@@ -1,5 +1,6 @@
 import { callbackOAuth, getSession, signInEmail, signInSocial, signOut, signUpEmail } from 'better-auth/api'
 import { authBasePath } from '../../paths.ts'
+import { options } from './options.ts'
 
 // Publish only the enabled operations. Better Auth owns their paths and handlers.
 export const publicOperations = [
@@ -9,6 +10,10 @@ export const publicOperations = [
   signOut,
   getSession(),
   callbackOAuth,
+  // Server-only actions such as addMember have no HTTP path.
+  ...options.plugins
+    .flatMap((plugin) => Object.values(plugin.endpoints))
+    .filter((op) => typeof op.path === 'string'),
 ].map(({ path, options }) => ({
   path: authBasePath + path.replace(':id', 'google'),
   schemaPath: path.replace(':id', '{id}'),

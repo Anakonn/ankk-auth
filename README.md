@@ -41,10 +41,10 @@ Google ID 토큰은 로그인 검증에만 쓴다. 계정 생성·갱신 시 DB�
 
 ## SDK
 
-`@anakonn/ankk-auth`는 [Better Auth 공식 클라이언트](https://www.better-auth.com/docs/concepts/client)를 구성한다. 인증 메서드와 타입은 Better Auth에서 가져온다. 이메일 가입·로그인은 `auth.signUp.email`과 `auth.signIn.email`, Google은 `auth.signIn.social`, 세션 조회와 로그아웃은 `auth.getSession`과 `auth.signOut`으로 호출한다. 이 다섯 메서드만 공개한다. 전송 대상과 방식은 클라이언트를 만들 때 고정한다. 호출별 옵션으로는 `onSuccess`만 허용한다.
+`@anakonn/ankk-auth-client`는 [Better Auth 공식 클라이언트](https://www.better-auth.com/docs/concepts/client)를 구성한다. 인증 메서드와 타입은 Better Auth에서 가져온다. 이메일 가입·로그인은 `auth.signUp.email`과 `auth.signIn.email`, Google은 `auth.signIn.social`, 세션 조회와 로그아웃은 `auth.getSession`과 `auth.signOut`으로 호출한다. 서비스 관리에는 `auth.admin`, 조직 관리에는 `auth.organization`을 사용한다. 전송 대상과 방식은 클라이언트를 만들 때 고정한다. 호출별 옵션으로는 `onSuccess`만 허용한다.
 
 ```ts
-import { createAnkkAuthClient } from '@anakonn/ankk-auth'
+import { createAnkkAuthClient } from '@anakonn/ankk-auth-client'
 
 const auth = createAnkkAuthClient({ baseURL: 'https://auth.ankk.dev' })
 const { data: session, error } = await auth.getSession()
@@ -63,6 +63,40 @@ const { data, error } = await auth.getSession()
 ```
 
 서버 응답에 `responseHeaders`의 Set-Cookie 항목을 각각 전달한다. 인증 쿠키는 호스트 전용이다. Google 콜백은 인증 서버 호스트로 돌아오므로 다른 호스트의 프록시 흐름과 섞지 않는다. SDK가 전달하는 쿠키는 인증 서비스의 쿠키로 제한한다. SDK의 성공 결과와 콜백 데이터, 공개 반환 타입에서 세션 토큰을 제외한다. 인증 응답 전체를 기록하거나 브라우저로 전달하지 않는다.
+
+### 관리자 기능
+
+[Better Auth Admin](https://better-auth.com/docs/plugins/admin)을 서버와 클라이언트에 등록한다. 서버는 플러그인이 제공하는 경로와 HTTP 메서드를 읽고, SDK는 공식 클라이언트의 메서드와 타입을 사용한다. 관리 경로는 `/v1/auth/admin/` 아래에 있고 OpenAPI의 Admin 항목에서 확인할 수 있다.
+
+- 신규 가입자는 `user`다. 기존 계정에 역할이 없어도 관리 권한을 받지 않는다. 관리자 권한은 신원을 확인한 계정에만 부여한다. 첫 관리자는 별도 승인 후 해당 환경의 DB에서 사용자 ID로 지정한다. 가입 순서나 이메일 주소를 기준으로 자동 승격하지 않는다.
+- 서버가 세션과 권한을 확인한다. `checkRolePermission`은 화면 표시용 로컬 검사이고 `hasPermission`은 현재 세션으로 서버에 질의한다. 일반 사용자는 자기 권한을 조회할 수 있다.
+- 사용자 조회·생성·수정·삭제, 역할 및 비밀번호 변경, 차단·해제, 세션 목록과 폐기, 대리 로그인 및 관리자 복귀를 지원한다. 대리 로그인 중에는 복귀에 필요한 HttpOnly 쿠키도 전달한다.
+- SDK는 세션 목록과 성공 콜백에서도 토큰을 제거한다. 사용자 전체 세션을 폐기할 때는 `revokeUserSessions({ userId })`를 쓴다. 개별 폐기에는 별도로 확보한 세션 토큰이 필요하다.
+- 각 환경에서 새 워커를 배포하기 전에 인증 DB에 생성된 마이그레이션을 적용한다. 사용자 테이블에 역할과 차단 관련 열 4개, 세션 테이블에 대리 로그인 기록 열 1개를 추가한다.
+
+```ts
+const permission = await auth.admin.hasPermission({ permissions: { user: ['list'] } })
+if (permission.data?.success) {
+  const result = await auth.admin.listUsers({ query: { limit: 20, offset: 0 } })
+  if (result.error) throw new Error(result.error.message)
+}
+```
+
+### 조직과 멤버
+
+[Better Auth Organization](https://better-auth.com/docs/plugins/organization)의 기본 조직 기능을 사용한다. HTTP 경로는 `/v1/auth/organization/` 아래에 있고 OpenAPI의 Organization 항목에서 확인할 수 있다.
+
+- 로그인한 사용자가 조직을 만들면 해당 조직의 `owner`가 된다. 조직별 `owner`, `admin`, `member` 역할과 서비스 관리자 권한은 독립적이다. 선택한 조직은 세션의 `activeOrganizationId`에 저장된다.
+- 초대 메일 발송은 연결하지 않았다. 이메일이 인증된 수신자가 `listUserInvitations()`로 대기 중인 초대를 조회하고 `acceptInvitation({ invitationId })` 또는 `rejectInvitation({ invitationId })`로 응답한다. 이메일 가입만으로는 주소가 인증되지 않는다.
+- 직접 멤버를 추가하는 서버 전용 메서드와 선택 기능인 팀 및 동적 역할 관리는 공개하지 않는다.
+- 배포 전에 생성된 마이그레이션을 적용한다. 조직, 멤버, 초대 테이블과 세션의 활성 조직 열을 추가한다.
+
+```ts
+const result = await auth.organization.create({ name: 'Example', slug: 'example' })
+if (result.error) throw new Error(result.error.message)
+const organizationId = result.data.id
+const members = await auth.organization.listMembers({ query: { organizationId } })
+```
 
 ## 개발과 검사
 

@@ -16,7 +16,7 @@ cd "$dir"
 echo '{"private":true,"type":"module"}' >package.json
 bun add --ignore-scripts --no-progress "$archive" >/dev/null
 cat >check.ts <<'TS'
-import { createAnkkAuthClient, type AuthSession } from '@anakonn/ankk-auth'
+import { createAnkkAuthClient, type AuthSession } from '@anakonn/ankk-auth-client'
 const sdk = createAnkkAuthClient({
   baseURL: 'https://auth.example.test',
   fetch: {fetch: async () => Response.json(null)}
@@ -34,6 +34,21 @@ if (false) {
   const login = await sdk.signIn.email({email:'name@example.test',password:'synthetic'})
   // @ts-expect-error No login token in the public result.
   void login.data?.token
+  const users = await sdk.admin.listUsers({ query: { limit: 10 } })
+  const role: string | undefined = users.data?.users[0]?.role
+  const listed = await sdk.admin.listUserSessions({ userId: 'example' })
+  // @ts-expect-error Admin session lists must also omit credentials.
+  void listed.data?.sessions[0].token
+  // @ts-expect-error Admin calls use the same fixed transport.
+  await sdk.admin.getUser({query: {id:'example'}, fetchOptions:{baseURL:'https://other.example.test'}})
+  await sdk.admin.stopImpersonating()
+  const org = await sdk.organization.create({ name: 'Sample', slug: 'sample' })
+  await sdk.organization.list()
+  await sdk.organization.listMembers({query: {organizationId: org.data?.id, limit: 10}})
+  // @ts-expect-error Adding a member directly is a server-only action.
+  await sdk.organization.addMember({userId: 'example', role: 'member'})
+  // @ts-expect-error Organization requests cannot override transport.
+  await sdk.organization.list({fetchOptions:{baseURL:'https://other.example.test'}})
 }
 const result = await sdk.getSession()
 const session: AuthSession | null = result.data
