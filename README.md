@@ -31,7 +31,13 @@ Google ID 토큰은 로그인 검증에만 쓴다. 계정 생성·갱신 시 DB�
 
 로그아웃은 쿠키 삭제 후 기존 자격 증명으로 세션이 남았는지 확인한다. 세션이 남았거나 확인할 수 없으면 `503 SESSION_REVOCATION_UNCONFIRMED`를 반환한다. 앱은 오류 응답의 쿠키 삭제 헤더도 전달하고, 서버 세션이 폐기됐다고 표시하지 않는다.
 
-`bun run openapi`는 공개 경로만 담은 명세를 `tmp/openapi.json`에 생성한다. 생성 과정에서 실제 DB나 Google 계정에 연결하지 않는다.
+## OpenAPI 문서
+
+`bun run dev`로 로컬 Worker를 시작한 뒤 [Scalar 문서](http://localhost:8787/openapi) 또는 [OpenAPI JSON](http://localhost:8787/openapi/json)을 연다. 두 경로는 인증 없이 읽을 수 있다. 문서에서 인증 요청을 실행하는 기능은 꺼 두었다.
+
+[Elysia의 Better Auth 연동 예제](https://next.elysiajs.com/integrations/better-auth/#openapi)에 따라 빌드할 때 `openAPI()` 플러그인을 등록한 Better Auth 인스턴스에서 `generateOpenAPISchema()`를 한 번 호출한다. 실제 DB나 Google 계정에 연결하지 않는다. 공개한 인증 작업의 경로와 모델만 [Elysia OpenAPI 플러그인](https://next.elysiajs.com/plugins/openapi/)에 넘기고, 상태 확인 경로는 Elysia의 라우트 선언에서 가져온다. Scalar 스크립트와 라이선스는 Worker와 같은 도메인의 정적 파일로 제공한다.
+
+`bun run openapi`는 같은 명세를 `tmp/openapi.json`으로 내보낸다. 명세는 HTTP 원본 기준이다. SDK는 앱에 전달하기 전에 세션 토큰을 제거한다. 통합 검사는 공개 JSON과 내보낸 파일이 일치하는지, 실제 Worker의 요청·응답이 명세에 맞는지 확인한다.
 
 ## SDK
 

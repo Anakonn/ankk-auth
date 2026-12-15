@@ -23,3 +23,20 @@ test('the generated specification documents only the public API and its actual c
   }
   assert.ok(doc.paths['/v1/auth/callback/google'].get.responses[302].headers.Location.required)
 })
+
+test('OpenAPI 3.1 references resolve and document only supported providers and models', async () => {
+  const { default: Parser } = await import('@apidevtools/swagger-parser')
+  const doc = await Parser.validate('tmp/openapi.json', { resolve: { external: false } })
+  assert.equal(doc.openapi, '3.1.1')
+  assert.deepEqual(Object.keys(doc.components.schemas).sort(), ['Session', 'User'])
+  const social = doc.paths['/v1/auth/sign-in/social'].post
+  assert.deepEqual(social.requestBody.content['application/json'].schema.properties.provider.enum, ['google'])
+  const signup = doc.paths['/v1/auth/sign-up/email'].post.requestBody
+  assert.equal(signup.required, true)
+  const password = signup.content['application/json'].schema.properties.password
+  assert.equal(password.minLength, 8)
+  assert.equal(password.maxLength, 128)
+  const operations = Object.values(doc.paths).map((path) => Object.values(path)[0])
+  assert.ok(operations.every((op) => op.operationId && op.summary && op.description))
+  assert.equal(new Set(operations.map((op) => op.operationId)).size, 7)
+})

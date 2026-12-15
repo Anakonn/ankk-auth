@@ -3,13 +3,11 @@ import { cors } from '@elysia/cors'
 import { clientOrigins } from '#libs/auth/origins.ts'
 import { methodNotAllowed, publicMethod } from '#libs/auth/public.ts'
 import { betterAuth } from '#plugins/better-auth.ts'
-import { health } from './routes/health/index.ts'
-import { apiPrefix, authBasePath } from './paths.ts'
+import { documentedApi } from '#plugins/openapi.ts'
+import { authBasePath } from './paths.ts'
 
 // The build-time compiler imports the app outside workerd.
 const loadEnv = async () => (await import('cloudflare:workers')).env
-
-export const api = new Elysia({ prefix: apiPrefix, strictPath: true }).use(health)
 
 export const app = new Elysia({ strictPath: true })
   .headers({
@@ -63,7 +61,7 @@ export const app = new Elysia({ strictPath: true })
         },
       }),
   )
-  .use(api)
+  .use(documentedApi)
   // Mount at root so Better Auth receives the original versioned Google callback URL.
   .use(betterAuth(loadEnv))
 export type App = typeof app

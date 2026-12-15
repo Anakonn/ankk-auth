@@ -7,6 +7,7 @@ import { betterAuth } from '#plugins/better-auth.ts'
 import { Miniflare } from 'miniflare'
 import { Client } from 'pg'
 import { fixtureClient } from './client.mjs'
+import { contractFetch } from './contract.mjs'
 
 import { testDatabase } from './database.mjs'
 const dbURL = testDatabase()
@@ -40,6 +41,7 @@ function worker(secrets) {
   })
 }
 const mf = worker(bindings)
+const checkedFetch = contractFetch(mf, baseURL)
 test.before(async () => {
   await client.connect()
 })
@@ -52,7 +54,7 @@ const sdk = fixtureClient({
   baseURL,
   fetch: (input, init) => {
     init.headers.set('Origin', allowed)
-    return mf.dispatchFetch(input, init)
+    return checkedFetch(input, init)
   },
 })
 const requestWith = (result) => {
@@ -177,7 +179,7 @@ test('only the six registered Better Auth operations allow preflight and their d
 test('route, origin, method and callback boundaries', async () => {
   const path = baseURL + '/v1/auth/'
   const invoke = (route, init) => mf.dispatchFetch(path + route, init)
-  assert.equal((await mf.dispatchFetch(baseURL + '/v1/health')).status, 200)
+  assert.equal((await checkedFetch(baseURL + '/v1/health')).status, 200)
   assert.equal((await invoke('list-sessions')).status, 404)
   assert.equal(
     (await invoke('sign-in/email', { method: 'POST', headers: { Origin: 'https://untrusted.example' } }))
@@ -212,8 +214,11 @@ test('signup, session, logout, password verification and expiry', async () => {
   assert.equal(revoked.error, null)
   assert.equal(revoked.data, null)
   assert.equal((await sdk((client) => client.signIn.email({ ...input, password: randomUUID() }))).status, 401)
-  const loggedIn = await sdk((client) => client.signIn.email(input))
+  const callbackURL = allowed + '/signed-in'
+  const loggedIn = await sdk((client) => client.signIn.email({ ...input, callbackURL }))
   assert.equal(loggedIn.status, 200)
+  assert.equal(loggedIn.data.redirect, true)
+  assert.equal(loggedIn.data.url, callbackURL)
   const second = requestWith(loggedIn)
   const id = (await sdk((client) => client.getSession(), second)).data.session.id
   await client.query("UPDATE session SET expires_at = now() - interval '1 second' WHERE id=$1", [id])
@@ -316,10 +321,31 @@ test('auth macro exposes only a live session on an opt-in route', async () => {
   assert.equal((await read()).status, 503)
 })
 
-test('OpenAPI and unselected Better Auth handlers stay off the public Worker', async () => {
+test('the bundled Worker serves the Scalar page and the generated public specification', async () => {
+  const page = await mf.dispatchFetch(baseURL + '/openapi')
+  assert.equal(page.status, 200)
+  assert.match(page.headers.get('content-type'), /text\/html/)
+  const text = await page.text()
+  assert.ok(text.includes('/openapi/scalar.js'))
+  assert.ok(text.includes('/openapi/json'))
+  assert.ok(!text.includes('cdn.jsdelivr.net'))
+  const response = await mf.dispatchFetch(baseURL + '/openapi/json')
+  assert.equal(response.status, 200)
+  const spec = await response.json()
+  assert.deepEqual(spec, JSON.parse(readFileSync('tmp/openapi.json', 'utf8')))
+  const again = await mf.dispatchFetch(baseURL + '/openapi')
+  assert.equal(again.status, 200)
+  assert.equal(await again.text(), text)
+  assert.equal(Object.keys(spec.paths).length, 7)
+  assert.ok(spec.paths['/v1/health'].get.responses[200])
+  assert.ok(spec.paths['/v1/auth/callback/google'].get.responses[302])
+  assert.equal(response.headers.has('set-cookie'), false)
+  assert.equal((await mf.dispatchFetch(baseURL + '/openapi/json', { method: 'POST' })).status, 404)
+})
+
+test('unselected Better Auth handlers stay off the public Worker', async () => {
   for (const path of [
-    '/openapi',
-    '/openapi/json',
+    '/v1/auth/reference',
     '/v1/auth/open-api/generate-schema',
     '/v1/auth/ok',
     '/v1/auth/delete-user',
@@ -334,7 +360,7 @@ test('logout clears cookies but does not claim success when revocation fails', a
     fetch(url, init) {
       init.headers.set('origin', allowed)
       init.headers.set('cf-connecting-ip', '192.0.2.58')
-      return mf.dispatchFetch(url, init)
+      return checkedFetch(url, init)
     },
   })
   const created = await isolated((auth) => auth.signUp.email(credentials()))

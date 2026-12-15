@@ -1,3 +1,4 @@
+import './scripts/openapi.mjs'
 import { build } from 'esbuild'
 import { aot } from 'elysia/plugin/aot/esbuild'
 

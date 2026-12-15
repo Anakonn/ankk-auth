@@ -7,6 +7,7 @@ import { Pool } from 'pg'
 import { createAuth } from '#libs/auth/index.ts'
 import { convertV4MiniflareOptions, Miniflare, NoOpLog } from 'miniflare'
 import { fixtureClient } from './client.mjs'
+import { contractFetch } from './contract.mjs'
 
 const origin = 'https://auth.ankk.dev'
 const callback = origin + '/v1/auth/callback/google'
@@ -127,13 +128,14 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
     await mf.dispose()
     assert.ok(!google.calls.includes('blocked'), 'unexpected outbound request or invalid token exchange')
   })
+  const checkedFetch = contractFetch(mf, origin)
   // Isolate the synthetic clients without disabling the per-IP rate limit.
   const browser = (ip) =>
     fixtureClient({
       baseURL: origin,
       fetch(url, init) {
         init.headers.set('cf-connecting-ip', ip)
-        return mf.dispatchFetch(url, init)
+        return checkedFetch(url, init)
       },
     })
 
@@ -170,7 +172,7 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
 
   function complete({ ip, state, cookie, code, error }) {
     const params = new URLSearchParams(error ? { state, error } : { state, code })
-    return mf.dispatchFetch(callback + '?' + params, {
+    return checkedFetch(callback + '?' + params, {
       redirect: 'manual',
       headers: { cookie, 'cf-connecting-ip': ip },
     })
@@ -281,7 +283,7 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
       fetch(url, init) {
         init.headers.set('cf-connecting-ip', '192.0.2.42')
         init.headers.set('origin', origin)
-        return mf.dispatchFetch(url, init)
+        return checkedFetch(url, init)
       },
     })
     const submit = (token) => direct((auth) => auth.signIn.social({ provider: 'google', idToken: { token } }))

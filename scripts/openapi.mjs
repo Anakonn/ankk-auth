@@ -1,17 +1,13 @@
-// Generate offline so the deployed Worker never exposes the entire Better Auth router.
+// Extract only the public Better Auth operations. Never read live credentials at build time.
 import { randomBytes } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
-import { Elysia } from 'elysia'
-import { openapi } from '@elysia/openapi'
+import { mkdir, writeFile, copyFile } from 'node:fs/promises'
 import { betterAuth } from 'better-auth/minimal'
 import { openAPI } from 'better-auth/plugins/open-api'
 import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { callbackOAuth, getSession, signOut } from 'better-auth/api'
 import { publicOperations } from '#libs/auth/public.ts'
 import { options } from '#libs/auth/options.ts'
 import * as schema from '#libs/db/auth-schema.ts'
-import { api } from '../src/app.ts'
 
 const generator = betterAuth({
   ...options,
@@ -21,14 +17,38 @@ const generator = betterAuth({
   plugins: [openAPI()],
 })
 const spec = await generator.api.generateOpenAPISchema()
+const { authCookies, password } = await generator.$context
 const paths = {}
-const optionalSession = [getSession().path, signOut.path]
+const cookieHeader = {
+  description: '인증 상태에 따라 HttpOnly 쿠키를 발급, 갱신 또는 삭제합니다.',
+  schema: { type: 'string' },
+}
+const locationHeader = { description: '인증 후 이동할 주소입니다.', schema: { type: 'string' } }
+function workerError(description, codes) {
+  return {
+    description,
+    content: {
+      'application/json': {
+        schema: { type: 'object', required: ['code'], properties: { code: { type: 'string', enum: codes } } },
+      },
+    },
+  }
+}
+const summaries = {
+  signUpWithEmailAndPassword: '이메일로 가입하기',
+  signInEmail: '이메일로 로그인하기',
+  socialSignIn: 'Google 로그인 시작하기',
+  signOut: '현재 세션 로그아웃하기',
+  getSession: '현재 세션 조회하기',
+  callbackGoogle: 'Google 인증 결과 받기',
+}
+const optionalSession = ['getSession', 'signOut']
 const securitySchemes = {
   sessionCookie: {
     type: 'apiKey',
     in: 'cookie',
-    name: (await generator.$context).authCookies.sessionToken.name,
-    description: 'Secure cookie on HTTPS. Local HTTP uses ankk-auth.session_token.',
+    name: authCookies.sessionToken.name,
+    description: 'HTTPS에서 발급되는 세션 쿠키입니다. 로컬 HTTP에서는 ankk-auth.session_token을 사용합니다.',
   },
 }
 for (const { path, method, schemaPath } of publicOperations) {
@@ -37,34 +57,103 @@ for (const { path, method, schemaPath } of publicOperations) {
   if (!operation) throw new Error('Undocumented route ' + path)
   if (operation.parameters) operation.parameters = operation.parameters.filter((p) => p.in !== 'path')
   operation.tags = ['Better Auth']
-  operation.security = optionalSession.includes(schemaPath) ? [{ sessionCookie: [] }, {}] : []
-  operation.responses[503] = { description: 'Authentication unavailable or session revocation unconfirmed' }
-  if (verb === 'post') operation.responses[415] = { description: 'Expected application/json' }
-  if (schemaPath === callbackOAuth.path.replace(':id', '{id}')) {
+  const id = operation.operationId
+  const success = operation.responses[200]
+  const json = success?.content?.['application/json']
+  const body = operation.requestBody?.content['application/json'].schema
+  if (success) success.headers = { 'Set-Cookie': cookieHeader }
+  if (id === 'signUpWithEmailAndPassword' || id === 'signInEmail') {
+    operation.requestBody.required = true
+    body.properties.email.format = 'email'
+    body.properties.rememberMe.default = true
+    body.properties.callbackURL.description =
+      id === 'signInEmail'
+        ? '로그인 후 돌아갈 앱 주소입니다.'
+        : '이메일 검증을 켰을 때 사용할 주소입니다. 현재는 확인 메일을 보내지 않습니다.'
+    Object.assign(body.properties.password, { format: 'password', writeOnly: true })
+    json.schema.properties.user = { $ref: '#/components/schemas/User' }
+    json.schema.properties.token = {
+      type: 'string',
+      description: 'HTTP 원본의 세션 토큰입니다. SDK가 반환값에서 제거합니다.',
+    }
+    if (id === 'signUpWithEmailAndPassword') {
+      operation.description = '가입과 동시에 로그인합니다. 이메일 소유권을 확인하는 메일은 발송하지 않습니다.'
+      Object.assign(body.properties.password, {
+        minLength: password.config.minPasswordLength,
+        maxLength: password.config.maxPasswordLength,
+      })
+      json.schema.required = ['token', 'user']
+    } else {
+      operation.description =
+        '이메일과 비밀번호로 로그인합니다. callbackURL이 있으면 응답 본문과 Location 헤더에 이동할 주소를 반환합니다.'
+      success.headers.Location = locationHeader
+      success.description = '로그인 성공'
+      delete json.schema.description
+      json.schema.properties.redirect = { type: 'boolean' }
+      json.schema.properties.url = { type: 'string' }
+    }
+  }
+  if (id === 'socialSignIn') {
+    success.headers.Location = locationHeader
+    json.schema.oneOf = [
+      { required: ['url', 'redirect'] },
+      { required: ['token', 'user', 'redirect'], properties: { redirect: { const: false } } },
+    ]
+    body.properties.provider = { type: 'string', enum: ['google'] }
+    operation.description =
+      'Google 인증 주소를 반환합니다. disableRedirect가 true이면 자동으로 이동하지 않습니다. ID 토큰으로 직접 로그인하면 사용자와 세션 토큰을 반환합니다.'
+  }
+  if (id === 'getSession')
+    operation.description = '로그인한 사용자와 세션 정보를 반환합니다. 활성 세션이 없으면 null을 반환합니다.'
+  if (id === 'signOut') {
+    json.schema.required = ['success']
+    json.schema.properties.success.const = true
+    operation.description =
+      '세션을 폐기하고 인증 쿠키를 삭제합니다. 서버에서 폐기를 확인하지 못하면 503을 반환합니다.'
+  }
+  operation.security = optionalSession.includes(id) ? [{ sessionCookie: [] }, {}] : []
+  const unavailable = ['AUTH_UNAVAILABLE']
+  if (id === 'signOut') unavailable.push('SESSION_REVOCATION_UNCONFIRMED')
+  operation.responses[503] = workerError('인증 서비스를 사용할 수 없습니다.', unavailable)
+  if (id === 'signOut') operation.responses[503].headers = { 'Set-Cookie': cookieHeader }
+  operation.responses[403].content['application/json'].schema = {
+    anyOf: [
+      operation.responses[403].content['application/json'].schema,
+      { type: 'object', required: ['code'], properties: { code: { const: 'INVALID_ORIGIN' } } },
+    ],
+  }
+  if (verb === 'post') operation.responses[415] = workerError('JSON 본문을 사용하세요.', ['JSON_REQUIRED'])
+  if (method === 'GET' && schemaPath.includes('{id}')) {
+    operation.operationId = 'callbackGoogle'
+    operation.description =
+      'Google 로그인 후 브라우저가 돌아오는 주소입니다. state와 함께 성공 시 code, 거절 시 error를 받습니다. 일회용 인증 결과를 확인한 뒤 앱 또는 오류 안내 화면으로 이동합니다.'
+    for (const parameter of operation.parameters) if (parameter.name === 'state') parameter.required = true
     operation.responses[302] = {
-      description: 'Return to the app or the sign-in error page',
+      description: '로그인을 요청한 앱 또는 오류 안내 화면으로 이동합니다.',
       headers: {
-        Location: { required: true, schema: { type: 'string', format: 'uri' } },
+        Location: { ...locationHeader, required: true },
+        'Set-Cookie': cookieHeader,
       },
     }
   }
+  operation.summary = summaries[operation.operationId]
   paths[path] = { [verb]: operation }
 }
-// Keep the OpenAPI endpoints on this offline Elysia instance only.
-const docs = new Elysia().use(api).use(
-  openapi({
-    openapiVersion: spec.openapi,
-    documentation: {
-      ...spec,
-      info: { title: 'ANKK Auth', version: '1.0.0' },
-      servers: [{ url: '/' }],
-      security: [],
-      components: { ...spec.components, securitySchemes },
-      paths,
-    },
-  }),
-)
-const response = await docs.handle(new Request('http://localhost/openapi/json'))
-if (!response.ok) throw new Error('Failed to generate OpenAPI document')
+const { User, Session } = spec.components.schemas
+for (const field of [User.properties.image, Session.properties.ipAddress, Session.properties.userAgent])
+  field.type = ['string', 'null']
+const components = { schemas: { User, Session }, securitySchemes }
 await mkdir('tmp', { recursive: true })
-await writeFile('tmp/openapi.json', JSON.stringify(await response.json(), null, 2))
+await writeFile('tmp/auth.openapi.json', JSON.stringify({ openapi: spec.openapi, components, paths }))
+await mkdir('dist/assets/openapi', { recursive: true })
+const scalarDir = 'node_modules/@scalar/api-reference'
+await copyFile(scalarDir + '/dist/browser/standalone.js', 'dist/assets/openapi/scalar.js')
+for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES'])
+  await copyFile(scalarDir + '/' + file, 'dist/assets/openapi/' + file + '.txt')
+
+if (process.argv.includes('--export')) {
+  const { documentedApi } = await import('../src/plugins/openapi.ts')
+  const response = await documentedApi.handle(new Request('http://localhost/openapi/json'))
+  if (!response.ok) throw new Error('Failed to generate OpenAPI document')
+  await writeFile('tmp/openapi.json', JSON.stringify(await response.json(), null, 2))
+}
