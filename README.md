@@ -27,56 +27,79 @@ Better Auth가 Google 및 이메일·비밀번호 인증을 처리한다. Elysia
 
 POST는 JSON을 사용한다. 브라우저의 Origin 검사를 유지한다. 로그인에는 HTTP 전용 쿠키를 사용하며 세션 캐시를 사용하지 않는다. 이메일 가입 시 소유권 확인 메일은 발송하지 않는다. 앱은 인증된 이메일이 필요한 작업에서 `emailVerified`를 확인해야 한다. 이메일 주소가 같아도 Google 계정을 자동으로 연결하지 않는다.
 
-`pnpm openapi`는 공개 경로만 담은 명세를 `tmp/openapi.json`에 생성한다. 생성 과정에서 실제 DB나 Google 계정에 연결하지 않는다.
+`bun run openapi`는 공개 경로만 담은 명세를 `tmp/openapi.json`에 생성한다. 생성 과정에서 실제 DB나 Google 계정에 연결하지 않는다.
 
 ## SDK
 
-패키지 이름은 `@anakonn/ankk-auth`다. 로컬에서 `pnpm pack`으로 만든 파일을 호출 앱에 설치해 검증할 수 있다. 정식 배포 후에는 출시 버전을 고정해서 사용한다.
+`@anakonn/ankk-auth`는 [Better Auth 공식 클라이언트](https://www.better-auth.com/docs/concepts/client)를 구성한다. 인증 메서드와 타입은 Better Auth에서 가져온다. 기존 실험용 메서드 대신 이메일은 `auth.signUp.email`과 `auth.signIn.email`, Google은 `auth.signIn.social`로 호출한다.
 
 ```ts
 import { createAnkkAuthClient } from '@anakonn/ankk-auth'
 
 const auth = createAnkkAuthClient({ baseURL: 'https://auth.ankk.dev' })
-const session = await auth.getSession()
-if (session.error) throw new Error(session.error.code)
-if (!session.data) {
-  const result = await auth.signInGoogle({ callbackURL: window.location.origin })
-  if (result.data) window.location.assign(result.data.url)
+const { data: session, error } = await auth.getSession()
+if (error) throw new Error(error.code)
+if (!session) {
+  await auth.signIn.social({ provider: 'google', callbackURL: window.location.origin })
 }
 ```
 
-브라우저는 쿠키를 자동 전송한다. 워커에서는 `fetch` 옵션에 서비스 바인딩을 넣을 수 있다. 서버에서 호출할 때는 각 메서드의 요청 옵션으로 원본 `{ request }`를 전달한다. 갱신과 삭제를 포함해 반환된 `setCookies`의 각 항목을 별도 Set-Cookie 헤더로 전달한다. 호스트 전용 쿠키이므로 브라우저에서 직접 인증 서버를 호출하는 흐름과 다른 호스트에서 프록시하는 흐름을 섞지 않는다. Google 콜백은 인증 서버 호스트로 돌아온다.
+브라우저는 쿠키를 자동으로 전송한다. 앱 주소는 인증 서버의 `CLIENT_ORIGINS`에 등록한다. 서버에서는 요청마다 클라이언트를 만들고, 신뢰할 수 있는 환경 설정에서 `baseURL`과 서비스 바인딩을 가져온다.
+
+```ts
+const responseHeaders = new Headers()
+const auth = createAnkkAuthClient({ baseURL, fetch: binding, request, responseHeaders })
+const { data, error } = await auth.getSession()
+```
+
+서버 응답에 `responseHeaders`의 Set-Cookie 항목을 각각 전달한다. 인증 쿠키는 호스트 전용이다. Google 콜백은 인증 서버 호스트로 돌아오므로 다른 호스트의 프록시 흐름과 섞지 않는다. SDK는 성공 응답에서 토큰을 제거한다. Better Auth 기본 타입에 토큰이 있어도 앱에서 사용하지 않는다. 인증 응답 전체를 기록하거나 브라우저로 전달하지 않는다.
 
 ## 개발과 검사
 
-Node.js 24, pnpm 11, PostgreSQL 서버 도구가 필요하다. 개발용 DB를 따로 만들고 `wrangler.jsonc`의 로컬 Hyperdrive 연결 또는 `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_POSTGRES`로 지정한다. Infisical에서 해당 환경의 값만 필요한 명령에 주입한다.
+Bun 1.4.5와 PostgreSQL 서버 도구가 필요하다. Wrangler, Node 테스트 실행기와 진단 스크립트에는 Node.js 24를 사용한다. 개발용 DB를 따로 만들고 `wrangler.jsonc`의 로컬 Hyperdrive 연결 또는 `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_POSTGRES`로 지정한다. 로컬 인증값은 Git이 무시하는 `.dev.vars.local`에 설정한다.
 
-- `BETTER_AUTH_SECRET`은 32자 이상의 무작위 세션 서명 키다.
+- `BETTER_AUTH_SECRETS`는 `버전:키` 쌍을 쉼표로 구분한 한 개의 Worker 시크릿이다. 각 키는 32바이트 이상의 난수로 생성해 Base64나 hex로 인코딩한다.
 - `GOOGLE_CLIENT_ID`와 `GOOGLE_CLIENT_SECRET`은 해당 환경의 Google 웹 클라이언트 값이다.
 - `POSTGRES`는 앱 권한으로 연결하는 Hyperdrive 바인딩이다. `DATABASE_URL`은 마이그레이션 명령 전용이다.
-- 프리뷰는 Cloudflare Secrets Store 바인딩을 사용한다. Infisical에서 값을 변경한 경우 해당 바인딩의 값도 갱신한다.
+- 프리뷰에는 위 세 인증값을 일반 Worker 시크릿으로 등록한다. `wrangler.jsonc`의 `secrets.required`에는 이름만 선언한다. Infisical의 `ankk-auth` 프로젝트는 백업용이며 빌드와 요청 처리 중에는 조회하지 않는다.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm dev
-pnpm test          # 타입, SDK, 프리뷰 번들, 명세
-pnpm check:effect  # Effect 진단 및 진단기 검증
-pnpm test:ci       # 위 검사, 임시 PostgreSQL 통합 검사, 패키지 설치 검사
+bun install --frozen-lockfile
+bun run dev
+bun run test          # 타입, SDK, 프리뷰 번들, 명세
+bun run check:effect  # Effect 진단 및 진단기 검증
+bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사, 패키지 설치 검사
 ```
 
 통합 검사는 별도 로컬 PostgreSQL을 생성하고 종료 시 제거한다. 실제 번들을 workerd에서 실행하며 Google 응답만 모의로 처리한다. 실행 계정은 initdb를 사용할 수 있는 일반 사용자여야 한다.
 
+## 인증 키 교체
+
+[Better Auth의 키 교체 규칙](https://better-auth.com/docs/reference/security#secret-rotation)에 따라 목록의 첫 키로 암호화하고 이전 키는 기존 데이터 복호화에 쓴다. 버전은 중복되지 않는 정수이며 이미 사용한 번호를 재사용하지 않는다.
+
+1. 최초 전환 시 기존 단일 키를 그대로 버전 1에 넣는다. 형식은 `1:<기존 키>`다. 버전 1은 전환 전에 저장된 버전 표시 없는 OAuth 토큰의 복호화에도 쓰인다.
+2. 교체 시 새 키를 앞에 추가한다. 예를 들어 `2:<새 키>,1:<기존 키>` 순서로 Worker 시크릿과 Infisical 백업을 갱신한다. 저장된 토큰이 이전 키를 쓰는 동안에는 그 키를 유지한다.
+3. 현재 버전에서는 서명 키가 바뀌면 기존 세션 쿠키로 인증할 수 없다. 사용자에게 재로그인을 안내하고 진행 중인 Google 로그인은 처음부터 다시 시작한다.
+
 ## 스키마 변경
 
-1. Better Auth 설정을 수정하고 `pnpm db:schema`로 인증 스키마를 다시 생성한다.
-2. `pnpm db:generate`로 마이그레이션을 생성하고 SQL과 대상 DB를 검토한다.
-3. 대상 환경의 마이그레이션 권한으로 `DATABASE_URL`을 주입해 `pnpm db:migrate`를 실행한다.
+1. Better Auth 설정을 수정하고 `bun run db:schema`로 인증 스키마를 다시 생성한다.
+2. `bun run db:generate`로 마이그레이션을 생성하고 SQL과 대상 DB를 검토한다.
+3. 대상 환경의 마이그레이션 권한으로 `DATABASE_URL`을 주입해 `bun run db:migrate`를 실행한다.
 
 ## 빌드와 배포
 
-Elysia 라우트는 esbuild로 workerd 대상에 맞게 미리 컴파일한다. Wrangler는 이 결과와 DB 드라이버 등 런타임 의존성을 묶는다. Worker 번들과 SDK 산출물은 분리한다. 프리뷰 브랜치에 푸시하면 Cloudflare Workers Builds가 `pnpm test`를 통과한 뒤 프리뷰 워커를 배포한다. 운영 배포와 SDK 게시는 별도 승인 대상이다.
+[Elysia 2의 Worker 빌드 방식](https://next.elysiajs.com/integrations/cloudflare-worker/)을 따른다. Wrangler가 `bun build.ts`를 실행하면 esbuild의 AOT 플러그인이 `workerd`용 핸들러를 생성한다. Wrangler가 이 결과와 DB 드라이버 등 런타임 의존성을 묶는다.
 
-## 프리뷰 로그인 검증
+- `src/index.ts`는 Worker 진입점이다. `src/app.ts`가 `plugins/`와 `routes/`를 조합한다.
+- [Elysia의 Better Auth 연동](https://next.elysiajs.com/integrations/better-auth/)에 따라 `src/plugins/better-auth.ts`에서 인증 핸들러를 마운트한다. Better Auth가 전체 버전 경로를 받아 Google 콜백을 처리한다. 세션이 필요한 경로에만 `auth: true` 매크로를 적용한다.
+- `src/app.ts`는 허용 출처와 사전 요청의 메서드를 검사하고 `@elysia/cors`로 CORS를 처리한다. `src/libs/auth/public.ts`에서 선택한 Better Auth 작업만 워커와 오프라인 OpenAPI 명세에 포함한다.
+- `src/libs/auth/runtime.ts`는 Effect로 요청별 DB 연결 수명을 관리한다. `src/client.ts`에서 앱용 클라이언트를 설정한다.
+- Worker 진입 파일은 `dist/worker.js`다. SDK 패키지에는 `dist/sdk/`의 클라이언트와 타입만 담는다.
+
+Cloudflare Workers Builds의 프리뷰 빌드 명령은 `bun run test`, 배포 명령은 `bun run wrangler deploy --env preview --message "$WORKERS_CI_COMMIT_SHA"`로 설정한다. 자동 배포 전에 세 시크릿 등록과 Bun 버전을 확인한다. 운영 배포와 SDK 게시는 별도 승인 대상이다.
+
+## 이전 프리뷰 로그인 검증 기록
 
 2026년 12월 15일 [인증 API와 SDK 구현 이슈](https://github.com/Anakonn/ankk-auth/issues/2)에서 다음 흐름을 확인했다.
 

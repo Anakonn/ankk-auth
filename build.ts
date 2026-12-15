@@ -1,10 +1,10 @@
 import { build } from 'esbuild'
 import { aot } from 'elysia/plugin/aot/esbuild'
 
-const entry = 'src/worker.ts'
+const entry = 'src/index.ts'
 await build({
   entryPoints: [entry],
-  outfile: 'tmp/compiled/worker.js',
+  outfile: 'dist/worker.js',
   bundle: true,
   format: 'esm',
   conditions: ['workerd', 'worker', 'browser', 'import'],

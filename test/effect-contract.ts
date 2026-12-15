@@ -1,9 +1,8 @@
 import { Effect } from 'effect'
-import { AuthRuntime, authenticate, runAuth } from '../src/service'
+import { AuthRuntime, runAuth, withAuth } from '../src/libs/auth/runtime'
 import type { AuthEnv } from '../src/env'
 declare const env: AuthEnv
-declare const request: Request
-const program = authenticate(request)
+const program = withAuth(async () => true)
 // @ts-expect-error The runtime has not yet been supplied.
 void runAuth(program.pipe(Effect.orDie))
 const ready = program.pipe(Effect.provideService(AuthRuntime, env))

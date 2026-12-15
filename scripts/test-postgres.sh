@@ -25,5 +25,5 @@ port=$(node -e "const s = require('node:net').createServer().listen(0, '127.0.0.
 pg_ctl -D "$dir/data" -o "-h 127.0.0.1 -p $port -c unix_socket_directories=''" -l "$dir/server.log" -w start
 base="postgresql://ankk_auth_test:$password@127.0.0.1:$port"
 export DATABASE_URL="$base/postgres"
-pnpm exec drizzle-kit migrate
+bun run db:migrate
 node --test "$@"

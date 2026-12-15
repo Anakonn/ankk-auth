@@ -1,8 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ankk-auth-local",
-  "main": "tmp/compiled/worker.js",
-  "build": { "command": "node scripts/build-worker.mjs", "watch_dir": "src" },
+  "main": "dist/worker.js",
+  "build": { "command": "bun build.ts", "watch_dir": "src" },
   "compatibility_date": "2026-12-15",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
@@ -11,7 +11,7 @@
   "env": {
     "local": {
       "vars": { "AUTH_ORIGIN": "http://localhost:8787", "CLIENT_ORIGINS": "" },
-      "secrets": { "required": ["BETTER_AUTH_SECRET", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] },
+      "secrets": { "required": ["BETTER_AUTH_SECRETS", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] },
       "hyperdrive": [
         {
           "binding": "POSTGRES",
@@ -24,23 +24,7 @@
       "name": "ankk-auth-preview",
       "routes": [{ "pattern": "auth.ankk.dev", "custom_domain": true }],
       "vars": { "AUTH_ORIGIN": "https://auth.ankk.dev", "CLIENT_ORIGINS": "" },
-      "secrets_store_secrets": [
-        {
-          "binding": "BETTER_AUTH_SECRET",
-          "store_id": "6a774afd2f8d45b1963241c1975ddc3b",
-          "secret_name": "ANKK_AUTH_PREVIEW_BETTER_AUTH_SECRET",
-        },
-        {
-          "binding": "GOOGLE_CLIENT_ID",
-          "store_id": "6a774afd2f8d45b1963241c1975ddc3b",
-          "secret_name": "ANKK_AUTH_PREVIEW_GOOGLE_CLIENT_ID",
-        },
-        {
-          "binding": "GOOGLE_CLIENT_SECRET",
-          "store_id": "6a774afd2f8d45b1963241c1975ddc3b",
-          "secret_name": "ANKK_AUTH_PREVIEW_GOOGLE_CLIENT_SECRET",
-        },
-      ],
+      "secrets": { "required": ["BETTER_AUTH_SECRETS", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] },
       "hyperdrive": [{ "binding": "POSTGRES", "id": "68b4f684731f4d5fb59f5d2b5d6d2200" }],
     },
   },

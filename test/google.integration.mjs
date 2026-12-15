@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import test from 'node:test'
+import { symmetricDecrypt } from 'better-auth/crypto'
+import { Pool } from 'pg'
+import { createAuth } from '#libs/auth/index.ts'
 import { convertV4MiniflareOptions, Miniflare, NoOpLog } from 'miniflare'
-import { createAnkkAuthClient } from '../dist/index.js'
+import { fixtureClient } from './client.mjs'
 
 const origin = 'https://auth.ankk.dev'
 const callback = origin + '/v1/auth/callback/google'
@@ -27,6 +30,7 @@ function testDatabase() {
 }
 
 function googleMock() {
+  const accessToken = randomUUID()
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const key = { ...publicKey.export({ format: 'jwk' }), alg: 'RS256', use: 'sig', kid: randomUUID() }
   const calls = []
@@ -74,7 +78,7 @@ function googleMock() {
       ) {
         calls.push('exchange')
         return Response.json({
-          access_token: randomUUID(),
+          access_token: accessToken,
           token_type: 'Bearer',
           expires_in: 300,
           id_token: idToken(),
@@ -86,7 +90,7 @@ function googleMock() {
     return Response.json({ error: 'invalid_request' }, { status: 400 })
   }
 
-  return { calls, codes, idToken, outboundService }
+  return { calls, codes, idToken, outboundService, accessToken }
 }
 
 function cookiePair(cookies, name) {
@@ -110,6 +114,13 @@ function assertRejected(response, reason) {
 test('Google authentication through the bundled Worker and PostgreSQL', async (t) => {
   const database = testDatabase()
   const google = googleMock()
+  const bindings = {
+    AUTH_ORIGIN: origin,
+    CLIENT_ORIGINS: '',
+    BETTER_AUTH_SECRETS: '1:' + randomBytes(32).toString('hex'),
+    GOOGLE_CLIENT_ID: clientId,
+    GOOGLE_CLIENT_SECRET: clientSecret,
+  }
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       scriptPath: 'tmp/preview/worker.js',
@@ -119,13 +130,7 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
       cf: false,
       log: new NoOpLog(),
       hyperdrives: { POSTGRES: database },
-      bindings: {
-        AUTH_ORIGIN: origin,
-        CLIENT_ORIGINS: '',
-        BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
-        GOOGLE_CLIENT_ID: clientId,
-        GOOGLE_CLIENT_SECRET: clientSecret,
-      },
+      bindings,
       outboundService: google.outboundService,
     }),
   )
@@ -134,7 +139,7 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
     assert.ok(!google.calls.includes('blocked'), 'unexpected outbound request or invalid token exchange')
   })
   // Separate the browser and ID-token clients under the real per-IP rate limit.
-  const client = createAnkkAuthClient({
+  const client = fixtureClient({
     baseURL: origin,
     fetch(url, init) {
       init.headers.set('cf-connecting-ip', '192.0.2.41')
@@ -144,8 +149,14 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
 
   async function start() {
     const request = new Request(origin, { headers: { origin } })
-    const result = await client.signInGoogle(
-      { callbackURL: successURL, errorCallbackURL: errorURL },
+    const result = await client(
+      (auth) =>
+        auth.signIn.social({
+          provider: 'google',
+          disableRedirect: true,
+          callbackURL: successURL,
+          errorCallbackURL: errorURL,
+        }),
       { request },
     )
     assert.equal(result.status, 200)
@@ -176,7 +187,7 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
   async function checkSession(response) {
     const cookie = cookiePair(response.headers.getSetCookie(), 'session_token')
     const request = new Request(origin, { headers: { cookie } })
-    const result = await client.getSession({ request })
+    const result = await client((auth) => auth.getSession(), { request })
     assert.equal(result.status, 200)
     assert.equal(result.error, null)
     assert.ok(result.data?.user.email === email && result.data.user.emailVerified)
@@ -207,6 +218,30 @@ test('Google authentication through the bundled Worker and PostgreSQL', async (t
       assert.deepEqual(google.calls.slice(before), ['exchange'])
     },
   )
+
+  await t.test('a rotated key list can decrypt the Google token stored by the previous Worker', async () => {
+    const pool = new Pool({ connectionString: database })
+    try {
+      const result = await pool.query(
+        'SELECT a.access_token FROM account a JOIN "user" u ON a.user_id=u.id WHERE u.email=$1 AND a.provider_id=$2',
+        [email, 'google'],
+      )
+      assert.equal(result.rowCount, 1)
+      const data = result.rows[0].access_token
+      assert.ok(data?.startsWith('$ba$1$'))
+      const rotated = createAuth(
+        {
+          ...bindings,
+          BETTER_AUTH_SECRETS: '2:' + randomBytes(32).toString('hex') + ',' + bindings.BETTER_AUTH_SECRETS,
+        },
+        pool,
+      )
+      const { secretConfig } = await rotated.$context
+      assert.ok((await symmetricDecrypt({ key: secretConfig, data })) === google.accessToken)
+    } finally {
+      await pool.end()
+    }
+  })
 
   // Better Auth verifies client-submitted ID tokens via JWKS on sign-in/social.
   await t.test('Google ID token sign-in verifies RS256 signatures against the mock JWKS', async () => {

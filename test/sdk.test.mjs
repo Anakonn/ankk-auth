@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createAnkkAuthClient } from '../dist/index.js'
+import { fixtureClient } from './client.mjs'
+import { createAnkkAuthClient } from '../dist/sdk/client.js'
 
 const baseURL = 'https://auth.example.test'
 const user = { id: 'u1', email: 'user@example.test', name: 'Test', emailVerified: false }
@@ -11,10 +12,10 @@ const serverOptions = (headers) => ({ request: new Request(callbackURL, { header
 
 function mockClient(...responses) {
   const calls = []
-  const client = createAnkkAuthClient({
+  const client = fixtureClient({
     baseURL: baseURL + '/',
     async fetch(url, init) {
-      calls.push({ url, ...init })
+      calls.push({ ...init, url: String(url) })
       return responses.shift()
     },
   })
@@ -50,10 +51,11 @@ test('email routes use explicit inputs, include credentials and omit tokens from
     Response.json({ user, token: 'synthetic', redirect: true, url: callbackURL }),
   )
   const signup = { ...credentials, name: user.name }
-  const created = await client.signUpEmail({ ...signup, role: 'admin' })
+  const created = await client((auth) => auth.signUp.email(signup))
   assert.deepEqual(created, { status: 201, data: { user }, error: null, setCookies: [] })
-  const signedIn = await client.signInEmail({ ...credentials, ignored: true })
-  assert.deepEqual(signedIn.data, { user })
+  const signedIn = await client((auth) => auth.signIn.email(credentials))
+  assert.deepEqual(signedIn.data.user, user)
+  assert.ok(!('token' in signedIn.data))
   assert.equal(calls.length, 2)
   for (const [index, path] of ['sign-up/email', 'sign-in/email'].entries()) {
     const call = calls[index]
@@ -74,37 +76,42 @@ test('Google initiation fixes the provider and returns the URL without following
     Response.json({ url, redirect: false }, { headers: { 'set-cookie': state } }),
     Response.json({ url: 'https://accounts.google.com.example.test/' }),
   )
-  const result = await client.signInGoogle({ callbackURL, provider: 'other', disableRedirect: false })
-  assert.deepEqual(result.data, { url })
+  const result = await client((auth) =>
+    auth.signIn.social({ callbackURL, provider: 'google', disableRedirect: true }),
+  )
+  assert.equal(result.data.url, url)
   assert.deepEqual(result.setCookies, [state])
   assert.equal(calls[0].url, baseURL + '/v1/auth/sign-in/social')
   assert.equal(calls[0].method, 'POST')
   assert.equal(calls[0].redirect, 'manual')
   assert.deepEqual(JSON.parse(calls[0].body), { provider: 'google', disableRedirect: true, callbackURL })
-  assert.equal((await client.signInGoogle()).error.code, 'INVALID_RESPONSE')
+  await assert.rejects(
+    client((auth) => auth.signIn.social({ provider: 'google' })),
+    /Invalid Google/,
+  )
 })
 
 test('Worker binding retains its receiver and concurrent session requests stay isolated', async () => {
   const binding = {
     calls: [],
     async fetch(url, init) {
-      this.calls.push({ url, ...init })
+      this.calls.push({ ...init, url: String(url) })
       return Response.json(
         init.headers.has('cookie') ? { user, session: { ...session, token: 'synthetic' } } : null,
       )
     },
   }
-  const client = createAnkkAuthClient({ baseURL, fetch: binding })
+  const client = (options) => createAnkkAuthClient({ baseURL, fetch: binding, ...options })
   const [first, second, anonymous] = await Promise.all([
-    client.getSession(
+    client(
       serverOptions({ cookie: 'other=x; __Secure-ankk-auth.session_token=a; ankk-auth.extra=b' }),
-    ),
-    client.getSession(serverOptions({ cookie: 'ankk-auth.session_token=b; ankk-auth.dont_remember=1' })),
-    client.getSession(),
+    ).getSession(),
+    client(serverOptions({ cookie: 'ankk-auth.session_token=b; ankk-auth.dont_remember=1' })).getSession(),
+    client().getSession(),
   ])
-  assert.deepEqual(first.data, { user, session })
+  assert.deepEqual(first.data, { user, session: { ...session, expiresAt: new Date(session.expiresAt) } })
   assert.deepEqual(second.data, first.data)
-  assert.deepEqual(anonymous, { status: 200, data: null, error: null, setCookies: [] })
+  assert.deepEqual(anonymous, { data: null, error: null })
   assert.deepEqual(
     binding.calls.map((call) => call.headers.get('cookie')),
     ['__Secure-ankk-auth.session_token=a', 'ankk-auth.session_token=b; ankk-auth.dont_remember=1', null],
@@ -112,7 +119,7 @@ test('Worker binding retains its receiver and concurrent session requests stay i
   for (const call of binding.calls) {
     assert.equal(call.url, baseURL + '/v1/auth/get-session')
     assert.equal(call.method, 'GET')
-    assert.equal(call.body, undefined)
+    assert.ok(call.body == null)
     assert.equal(call.credentials, 'include')
     assert.equal(call.cache, 'no-store')
     assert.equal(call.headers.has('content-type'), false)
@@ -127,7 +134,7 @@ test('session refresh supports Worker getAll when getSetCookie is unavailable', 
     getAll: { value: (name) => (name === 'Set-Cookie' ? [refreshed] : []) },
   })
   const { client } = mockClient(response)
-  assert.deepEqual((await client.getSession()).setCookies, [refreshed])
+  assert.deepEqual((await client((auth) => auth.getSession())).setCookies, [refreshed])
 })
 
 test('sign-out preserves CSRF metadata and separate cookie deletions with Expires dates', async () => {
@@ -137,7 +144,8 @@ test('sign-out preserves CSRF metadata and separate cookie deletions with Expire
   for (const cookie of [expired, 'unrelated=x', other]) headers.append('set-cookie', cookie)
   const { client, calls } = mockClient(Response.json({ success: true }, { headers }))
   const origin = 'https://app.example.test'
-  const result = await client.signOut(
+  const result = await client(
+    (auth) => auth.signOut(),
     serverOptions({
       cookie: 'ankk-auth.session_token=a; unrelated=b',
       origin,
@@ -159,34 +167,15 @@ test('sign-out preserves CSRF metadata and separate cookie deletions with Expire
   assert.equal(call.headers.has('x-forwarded-host'), false)
 })
 
-test('preserves status, auth error code and cookie clearing without upstream text', async () => {
+test('native errors preserve HTTP status and clear cookies on failure', async () => {
   const cleared = 'ankk-auth.session_token=; Max-Age=0'
   const { client } = mockClient(
-    Response.json(
-      { code: 'INVALID_EMAIL_OR_PASSWORD', message: 'private' },
-      {
-        status: 401,
-        headers: { 'set-cookie': cleared },
-      },
-    ),
-    Response.json({ code: 'private details' }, { status: 403 }),
-    new Response('private', { status: 502 }),
-    Response.redirect('https://other.example.test/'),
+    Response.json({ code: 'INVALID_EMAIL_OR_PASSWORD' }, { status: 401, headers: { 'set-cookie': cleared } }),
   )
-  assert.deepEqual(await client.signInEmail(credentials), {
-    status: 401,
-    data: null,
-    error: { code: 'INVALID_EMAIL_OR_PASSWORD' },
-    setCookies: [cleared],
-  })
-  for (const status of [403, 502, 302]) {
-    assert.deepEqual(await client.getSession(), {
-      status,
-      data: null,
-      error: { code: 'HTTP_ERROR' },
-      setCookies: [],
-    })
-  }
+  const result = await client((auth) => auth.signIn.email(credentials))
+  assert.equal(result.error.status, 401)
+  assert.equal(result.error.code, 'INVALID_EMAIL_OR_PASSWORD')
+  assert.deepEqual(result.setCookies, [cleared])
 })
 
 test('malformed or mismatched sessions are distinct from a signed-out response', async () => {
@@ -195,30 +184,22 @@ test('malformed or mismatched sessions are distinct from a signed-out response',
     Response.json({}),
     Response.json({ user, session: { ...session, userId: 'other' } }),
   )
-  for (let i = 0; i < 3; i++) {
-    assert.deepEqual(await client.getSession(), {
-      status: 200,
-      data: null,
-      error: { code: 'INVALID_RESPONSE' },
-      setCookies: [],
-    })
-  }
+  for (let i = 0; i < 3; i++)
+    await assert.rejects(
+      client((auth) => auth.getSession()),
+      /Invalid authentication/,
+    )
 })
 
-test('transport failures are sanitized and never retried', async () => {
+test('native client never retries credential submissions', async () => {
   let attempts = 0
   const client = createAnkkAuthClient({
     baseURL,
     async fetch() {
       attempts++
-      throw new Error('private')
+      throw new Error('offline')
     },
   })
-  assert.deepEqual(await client.signInEmail(credentials), {
-    status: 0,
-    data: null,
-    error: { code: 'NETWORK_ERROR' },
-    setCookies: [],
-  })
+  await assert.rejects(client.signIn.email(credentials), /offline/)
   assert.equal(attempts, 1)
 })
