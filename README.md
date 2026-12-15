@@ -112,6 +112,14 @@ bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사, 패키지 �
 
 Cloudflare Workers Builds의 프리뷰 빌드 명령은 `bun run test`, 배포 명령은 `bun run wrangler deploy --env preview --message "$WORKERS_CI_COMMIT_SHA"`로 설정한다. 기존 배포 설정을 전환할 때는 Workers Builds의 명령과 Bun 버전, 일반 Worker 시크릿 세 개의 등록 상태를 푸시 전에 확인한다. Worker 호환 날짜는 로컬 테스트용 workerd에서 지원하는 날짜에 맞춘다. 운영 배포와 SDK 게시는 별도 승인 대상이다.
 
+### SDK 발행
+
+호출 앱의 프리뷰에서 배포 후보 패키지를 설치하고 인증 흐름을 확인한다. 승인 후 `preview`를 `main`에 병합하고, SDK 발행을 승인받으면 병합 커밋에 `sdk-v<package.json 버전>` 태그를 만들어 푸시한다. 일반 브랜치 푸시와 PR 병합만으로는 패키지가 발행되지 않는다.
+
+[SDK 발행 워크플로](.github/workflows/publish-sdk.yml)는 태그의 버전과 `main`의 첫 번째 부모 이력을 확인하고 `bun run test:ci`를 실행한다. 별도 프로젝트에서 파일 목록과 타입, 모의 세션 조회를 검증한 압축 파일을 비공개 GitHub Packages에 게시한다. 같은 버전이 이미 있으면 무결성 값이 일치할 때만 설치 검사로 넘어간다. 게시 후에는 별도 디렉터리에 해당 버전을 설치하고 버전, 무결성, 모의 세션 조회를 다시 확인한다.
+
+호출 앱은 GitHub Packages에서 `@anakonn` 범위에 대한 읽기 권한을 설정하고 검증한 버전을 정확히 고정한다. 프리뷰와 운영은 같은 SDK를 사용하고 각 환경의 인증 서버 주소를 전달한다.
+
 ## 이전 프리뷰 로그인 검증 기록
 
 2026년 12월 15일 [인증 API와 SDK 구현 이슈](https://github.com/Anakonn/ankk-auth/issues/2)에서 다음 흐름을 확인했다.

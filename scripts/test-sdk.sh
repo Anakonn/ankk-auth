@@ -44,3 +44,9 @@ cat >tsconfig.json <<'JSON'
 JSON
 "$tsc" -p tsconfig.json
 node check.ts
+
+# Release jobs publish the exact archive that passed the consumer checks.
+if [[ -n "${SDK_PACK_DIR:-}" ]]; then
+  mkdir -p "$SDK_PACK_DIR"
+  cp "$archive" "$SDK_PACK_DIR/"
+fi
