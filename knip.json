@@ -1,0 +1,10 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["src/index.ts", "auth.config.ts", "test/**/*.test.mjs", "test/**/*.integration.mjs"],
+  "project": ["*.ts", "src/**/*.ts", "test/**/*.mjs", "scripts/**/*.mjs"],
+  "ignoreBinaries": ["infisical"],
+  "rules": {
+    "exports": "error",
+    "types": "error"
+  }
+}

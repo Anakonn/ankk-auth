@@ -1,0 +1,4 @@
+/drizzle/*
+!/drizzle/custom/
+
+/src/libs/db/auth-schema.ts

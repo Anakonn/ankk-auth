@@ -1,0 +1,9 @@
+{
+  "path": ["src"],
+  "format": ["typescript", "javascript"],
+  "minLines": 8,
+  "minTokens": 80,
+  "output": "tmp/jscpd",
+  "reporters": ["console", "json"],
+  "threshold": 0
+}

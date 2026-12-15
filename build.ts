@@ -1,10 +1,10 @@
-import './scripts/openapi.mjs'
-import { copyFile } from 'node:fs/promises'
-import { build } from 'esbuild'
-import { aot } from 'elysia/plugin/aot/esbuild'
+import './scripts/openapi.mjs';
+import { copyFile } from 'node:fs/promises';
+import { build } from 'esbuild';
+import { aot } from 'elysia/plugin/aot/esbuild';
 
-const entry = 'src/index.ts'
-await copyFile('src/assets/favicon.svg', 'dist/assets/favicon.svg')
+const entry = 'src/index.ts';
+await copyFile('src/assets/favicon.svg', 'dist/assets/favicon.svg');
 await build({
   entryPoints: [entry],
   outfile: 'dist/worker.js',
@@ -14,14 +14,6 @@ await build({
   platform: 'browser',
   target: 'esnext',
   // Let Wrangler resolve database drivers, Node built-ins and runtime conditions.
-  external: [
-    'node:*',
-    'cloudflare:*',
-    'pg',
-    'better-auth/*',
-    '@better-auth/*',
-    'drizzle-orm',
-    'drizzle-orm/*',
-  ],
-  plugins: [aot(entry, { target: 'workerd' })],
-})
+  external: ['node:*', 'cloudflare:*', 'pg', 'better-auth/*', '@better-auth/*', 'drizzle-orm', 'drizzle-orm/*'],
+  plugins: [aot(entry, { target: 'workerd' })]
+});

@@ -102,7 +102,7 @@ const members = await auth.organization.listMembers({ query: { organizationId } 
 
 ## 개발과 검사
 
-Bun 1.4.5와 PostgreSQL 서버 도구가 필요하다. Wrangler, Node 테스트 실행기와 진단 스크립트에는 Node.js 24를 사용한다.
+Bun 1.4.5와 PostgreSQL 서버 도구가 필요하다. Wrangler와 테스트 실행기에는 Node.js 24를 사용한다.
 
 로컬 PostgreSQL을 시작하고 Infisical CLI에 로그인한 뒤 `bun run dev`를 실행한다. 인증값과 DB 주소는 모두 Infisical의 `dev`에서 읽는다. 로컬 설정 파일은 필요 없다. Google 로그인에는 위 표의 로컬 리디렉션 URI를 등록한 개발용 OAuth 클라이언트가 필요하다.
 
@@ -115,9 +115,13 @@ Bun 1.4.5와 PostgreSQL 서버 도구가 필요하다. Wrangler, Node 테스트 
 ```sh
 bun install --frozen-lockfile
 bun run dev           # Infisical dev로 로컬 Worker 실행
+bun run format        # Prettier로 소스, 테스트, 스크립트와 루트 TypeScript 파일 정리
+bun run quality       # 포맷, 미사용 코드, 중복 코드 검사
 bun run test          # 타입, 프리뷰 번들, 명세
 bun run test:ci       # 위 검사, 임시 PostgreSQL 통합 검사
 ```
+
+GitHub Actions는 회귀 검사 전에 `bun run quality`를 실행한다. 개별 검사는 `bun run format:check`, `bun run knip`, `bun run dup`으로 실행한다. Prettier는 자동 생성한 인증 스키마와 마이그레이션을 수정하지 않는다. Knip은 별도로 설치하는 Infisical CLI를 패키지 의존성 검사에서 제외한다. jscpd는 `src/`에서 8줄 이상이면서 80토큰 이상인 중복 코드를 찾으면 실패하고 보고서를 `tmp/jscpd/jscpd-report.json`에 저장한다.
 
 통합 검사만 돌리는 `bun run test:postgres`도 Worker를 먼저 빌드한다. 검사용 PostgreSQL은 로컬에서 매번 생성하고 종료 시 제거한다. 실제 번들을 workerd에서 실행하며 Google 응답만 모의로 처리한다. 실행 계정은 initdb를 사용할 수 있는 일반 사용자여야 한다.
 
